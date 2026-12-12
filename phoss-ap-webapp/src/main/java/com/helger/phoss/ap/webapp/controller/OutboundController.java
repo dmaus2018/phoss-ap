@@ -17,7 +17,6 @@
 package com.helger.phoss.ap.webapp.controller;
 
 import java.io.InputStream;
-import java.net.URI;
 import java.util.List;
 
 import org.jspecify.annotations.NonNull;
@@ -44,6 +43,7 @@ import com.helger.json.IJsonObject;
 import com.helger.json.JsonArray;
 import com.helger.json.JsonObject;
 import com.helger.json.JsonValue;
+import com.helger.peppol.sbdh.EPeppolMLSType;
 import com.helger.peppol.sbdh.PeppolSBDHData;
 import com.helger.peppolid.IDocumentTypeIdentifier;
 import com.helger.peppolid.IParticipantIdentifier;
@@ -61,6 +61,7 @@ import com.helger.phoss.ap.api.model.VerificationIssue;
 import com.helger.phoss.ap.api.model.VerificationOutcome;
 import com.helger.phoss.ap.api.model.VerifierResult;
 import com.helger.phoss.ap.basic.APBasicMetaManager;
+import com.helger.phoss.ap.basic.s3.S3ClientHelper;
 import com.helger.phoss.ap.core.APCoreConfig;
 import com.helger.phoss.ap.core.ddd.DDDHelper;
 import com.helger.phoss.ap.core.outbound.OutboundOrchestrator;
@@ -76,11 +77,8 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
-import software.amazon.awssdk.services.s3.S3ClientBuilder;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 
 /**
@@ -191,6 +189,53 @@ public class OutboundController
                                                       "' field exceeds the maximum length of " +
                                                       MAX_CUSTOM_FIELD_LENGTH +
                                                       " characters").getAsJsonString ());
+    return null;
+  }
+
+  /**
+   * Validate the optional MLS type request parameter.
+   *
+   * @param sMlsType
+   *        The MLS type as provided. May be <code>null</code>.
+   * @return A 400 Bad Request response if the MLS type is provided but unknown, <code>null</code>
+   *         otherwise.
+   * @since 0.15.0
+   */
+  @Nullable
+  @VisibleForTesting
+  static ResponseEntity <String> validateMlsType (@Nullable final String sMlsType)
+  {
+    if (StringHelper.isNotEmpty (sMlsType) && EPeppolMLSType.getFromIDOrNull (sMlsType) == null)
+      return ResponseEntity.badRequest ()
+                           .body (JsonValue.create ("The 'mlsType' value '" +
+                                                    sMlsType +
+                                                    "' is invalid. It must be one of '" +
+                                                    EPeppolMLSType.FAILURE_ONLY.getID () +
+                                                    "' or '" +
+                                                    EPeppolMLSType.ALWAYS_SEND.getID () +
+                                                    "'").getAsJsonString ());
+    return null;
+  }
+
+  /**
+   * Validate the optional AS4 message ID requested by the submitter.
+   *
+   * @param sAS4MessageID
+   *        The AS4 message ID as provided. May be <code>null</code>.
+   * @return A 400 Bad Request response if the AS4 message ID is provided but cannot be used,
+   *         <code>null</code> otherwise.
+   * @since 0.15.0
+   */
+  @Nullable
+  @VisibleForTesting
+  static ResponseEntity <String> validateAS4MessageID (@Nullable final String sAS4MessageID)
+  {
+    if (StringHelper.isNotEmpty (sAS4MessageID))
+    {
+      final String sError = OutboundOrchestrator.getRequestedAS4MessageIDError (sAS4MessageID);
+      if (sError != null)
+        return ResponseEntity.badRequest ().body (JsonValue.create (sError).getAsJsonString ());
+    }
     return null;
   }
 
@@ -317,6 +362,10 @@ public class OutboundController
    *        Optional custom field 2 (max 255 characters).
    * @param sCustom3
    *        Optional custom field 3 (max 255 characters).
+   * @param sMlsType
+   *        Optional MLS type for this transaction.
+   * @param sAS4MessageID
+   *        Optional AS4 message ID for the first sending attempt.
    * @return The {@link Phase4PeppolSendingReport} as JSON on success, or an error response.
    * @throws Exception
    *         On unexpected errors.
@@ -329,7 +378,7 @@ public class OutboundController
                             "Returns a Phase4PeppolSendingReport as JSON.")
   @ApiResponses ({ @ApiResponse (responseCode = "200", description = "Document accepted and sent successfully"),
                    @ApiResponse (responseCode = "400",
-                                 description = "Invalid Peppol identifier (sender, receiver, document type or process), or missing SBDH parameters for a non-XML document type"),
+                                 description = "Invalid Peppol identifier (sender, receiver, document type or process), missing SBDH parameters for a non-XML document type, invalid MLS type, or an AS4 message ID that is invalid or was already used"),
                    @ApiResponse (responseCode = "401",
                                  description = "Missing or invalid API token",
                                  content = @Content),
@@ -371,7 +420,11 @@ public class OutboundController
                                                     @Parameter (description = "Optional custom field 2 (max 255 characters). Stored with the transaction and returned by the status APIs.") @RequestParam (value = "custom2",
                                                                                                                                                                                                            required = false) final String sCustom2,
                                                     @Parameter (description = "Optional custom field 3 (max 255 characters). Stored with the transaction and returned by the status APIs.") @RequestParam (value = "custom3",
-                                                                                                                                                                                                           required = false) final String sCustom3) throws Exception
+                                                                                                                                                                                                           required = false) final String sCustom3,
+                                                    @Parameter (description = "Optional MLS_TYPE (FAILURE_ONLY or ALWAYS_SEND) to request for this transaction instead of the configured default. Since 0.15.0.") @RequestParam (value = "mlsType",
+                                                                                                    required = false) final String sMlsType,
+                                                    @Parameter (description = "Optional AS4 message ID to use for the first sending attempt instead of a random one, e.g. the ID the backend already keeps for this message. Must be a valid ebMS message ID (RFC 2822 msg-id like local@domain), at most 255 characters, and must not have been used before. Retries always use random IDs. Since 0.15.0.") @RequestParam (value = "requestedAS4MessageID",
+                                                                                                    required = false) final String sAS4MessageID) throws Exception
   {
     if (!APCoreConfig.isSendingEnabled ())
     {
@@ -382,6 +435,16 @@ public class OutboundController
     final ResponseEntity <String> aCustomErr = _validateCustomFields (sCustom1, sCustom2, sCustom3);
     if (aCustomErr != null)
       return aCustomErr;
+
+    final ResponseEntity <String> aMlsTypeErr = validateMlsType (sMlsType);
+    if (aMlsTypeErr != null)
+      return aMlsTypeErr;
+    final EPeppolMLSType eMlsType = EPeppolMLSType.getFromIDOrNull (sMlsType);
+
+    final ResponseEntity <String> aAS4MessageIDErr = validateAS4MessageID (sAS4MessageID);
+    if (aAS4MessageIDErr != null)
+      return aAS4MessageIDErr;
+    final String sRequestedAS4MessageID = StringHelper.isNotEmpty (sAS4MessageID) ? sAS4MessageID : null;
 
     final String sEffectiveSbdhInstanceID = StringHelper.isNotEmpty (sSbdhInstanceID) ? sSbdhInstanceID
                                                                                       : PeppolSBDHData.createRandomSBDHInstanceIdentifier ();
@@ -470,7 +533,9 @@ public class OutboundController
                                                                                          sPayloadMimeType,
                                                                                          sCustom1,
                                                                                          sCustom2,
-                                                                                         sCustom3);
+                                                                                         sCustom3,
+                                                                                         eMlsType,
+                                                                                         sRequestedAS4MessageID);
       if (aSubmitResult.isFailure ())
       {
         return ResponseEntity.unprocessableContent ().body (_submitErrorJson (aSubmitResult));
@@ -504,6 +569,8 @@ public class OutboundController
    *        Optional custom field 2 (max 255 characters).
    * @param sCustom3
    *        Optional custom field 3 (max 255 characters).
+   * @param sAS4MessageID
+   *        Optional AS4 message ID for the first sending attempt.
    * @return The {@link Phase4PeppolSendingReport} as JSON on success, or an error response.
    * @throws Exception
    *         On unexpected errors.
@@ -511,9 +578,10 @@ public class OutboundController
   @PostMapping (value = "/submit-sbd", produces = MediaType.APPLICATION_JSON_VALUE)
   @Operation (summary = "Submit a pre-built SBD for outbound sending",
               description = "Submits a complete Standard Business Document (with SBDH already present). All Peppol metadata " +
-                            "(sender, receiver, document type, process, C1 country code) is extracted from the SBDH.")
+                            "(sender, receiver, document type, process, C1 country code) and the MLS_TYPE are extracted from the SBDH.")
   @ApiResponses ({ @ApiResponse (responseCode = "200", description = "SBD accepted and sent successfully"),
-                   @ApiResponse (responseCode = "400", description = "Failed to submit the outbound SBD transaction"),
+                   @ApiResponse (responseCode = "400",
+                                 description = "Failed to submit the outbound SBD transaction, or an AS4 message ID that is invalid or was already used"),
                    @ApiResponse (responseCode = "401",
                                  description = "Missing or invalid API token",
                                  content = @Content),
@@ -530,7 +598,9 @@ public class OutboundController
                                                     @Parameter (description = "Optional custom field 2 (max 255 characters). Stored with the transaction and returned by the status APIs.") @RequestParam (value = "custom2",
                                                                                                                                                                                                            required = false) final String sCustom2,
                                                     @Parameter (description = "Optional custom field 3 (max 255 characters). Stored with the transaction and returned by the status APIs.") @RequestParam (value = "custom3",
-                                                                                                                                                                                                           required = false) final String sCustom3) throws Exception
+                                                                                                                                                                                                           required = false) final String sCustom3,
+                                                    @Parameter (description = "Optional AS4 message ID to use for the first sending attempt instead of a random one, e.g. the ID the backend already keeps for this message. Must be a valid ebMS message ID (RFC 2822 msg-id like local@domain), at most 255 characters, and must not have been used before. Retries always use random IDs. Since 0.15.0.") @RequestParam (value = "requestedAS4MessageID",
+                                                                                                    required = false) final String sAS4MessageID) throws Exception
   {
     if (!APCoreConfig.isSendingEnabled ())
     {
@@ -542,6 +612,11 @@ public class OutboundController
     if (aCustomErr != null)
       return aCustomErr;
 
+    final ResponseEntity <String> aAS4MessageIDErr = validateAS4MessageID (sAS4MessageID);
+    if (aAS4MessageIDErr != null)
+      return aAS4MessageIDErr;
+    final String sRequestedAS4MessageID = StringHelper.isNotEmpty (sAS4MessageID) ? sAS4MessageID : null;
+
     // Read the InputStream only once
     try (final InputStream aIS = aServletRequest.getInputStream ())
     {
@@ -551,7 +626,8 @@ public class OutboundController
                                                                                          sMlsTo,
                                                                                          sCustom1,
                                                                                          sCustom2,
-                                                                                         sCustom3);
+                                                                                         sCustom3,
+                                                                                         sRequestedAS4MessageID);
       if (aSubmitResult.isFailure ())
       {
         // Deliberately kept at 400 - this endpoint answered 400 before the structured error body
@@ -595,6 +671,10 @@ public class OutboundController
    *        Optional custom field 2 (max 255 characters).
    * @param sCustom3
    *        Optional custom field 3 (max 255 characters).
+   * @param sMlsType
+   *        Optional MLS type for this transaction.
+   * @param sAS4MessageID
+   *        Optional AS4 message ID for the first sending attempt.
    * @return The {@link Phase4PeppolSendingReport} as JSON on success, or an error response.
    * @throws Exception
    *         On unexpected errors.
@@ -608,7 +688,7 @@ public class OutboundController
                             "Does not support binary payloads or SBDH overrides. Since v0.2.0.")
   @ApiResponses ({ @ApiResponse (responseCode = "200", description = "Document accepted and sent successfully"),
                    @ApiResponse (responseCode = "400",
-                                 description = "Empty body, invalid XML, unrecognised document type, or invalid participant ID"),
+                                 description = "Empty body, invalid XML, unrecognised document type, invalid participant ID, invalid MLS type, or an AS4 message ID that is invalid or was already used"),
                    @ApiResponse (responseCode = "401",
                                  description = "Missing or invalid API token",
                                  content = @Content),
@@ -636,7 +716,11 @@ public class OutboundController
                                                    @Parameter (description = "Optional custom field 2 (max 255 characters). Stored with the transaction and returned by the status APIs.") @RequestParam (value = "custom2",
                                                                                                                                                                                                           required = false) final String sCustom2,
                                                    @Parameter (description = "Optional custom field 3 (max 255 characters). Stored with the transaction and returned by the status APIs.") @RequestParam (value = "custom3",
-                                                                                                                                                                                                          required = false) final String sCustom3) throws Exception
+                                                                                                                                                                                                          required = false) final String sCustom3,
+                                                   @Parameter (description = "Optional MLS_TYPE (FAILURE_ONLY or ALWAYS_SEND) to request for this transaction instead of the configured default. Since 0.15.0.") @RequestParam (value = "mlsType",
+                                                                                                   required = false) final String sMlsType,
+                                                   @Parameter (description = "Optional AS4 message ID to use for the first sending attempt instead of a random one, e.g. the ID the backend already keeps for this message. Must be a valid ebMS message ID (RFC 2822 msg-id like local@domain), at most 255 characters, and must not have been used before. Retries always use random IDs. Since 0.15.0.") @RequestParam (value = "requestedAS4MessageID",
+                                                                                                   required = false) final String sAS4MessageID) throws Exception
   {
     if (!APCoreConfig.isSendingEnabled ())
     {
@@ -647,6 +731,16 @@ public class OutboundController
     final ResponseEntity <String> aCustomErr = _validateCustomFields (sCustom1, sCustom2, sCustom3);
     if (aCustomErr != null)
       return aCustomErr;
+
+    final ResponseEntity <String> aMlsTypeErr = validateMlsType (sMlsType);
+    if (aMlsTypeErr != null)
+      return aMlsTypeErr;
+    final EPeppolMLSType eMlsType = EPeppolMLSType.getFromIDOrNull (sMlsType);
+
+    final ResponseEntity <String> aAS4MessageIDErr = validateAS4MessageID (sAS4MessageID);
+    if (aAS4MessageIDErr != null)
+      return aAS4MessageIDErr;
+    final String sRequestedAS4MessageID = StringHelper.isNotEmpty (sAS4MessageID) ? sAS4MessageID : null;
 
     final String sLogPrefix = "[SubmitAutoDetect] ";
     final IIdentifierFactory aIF = APBasicMetaManager.getIdentifierFactory ();
@@ -743,7 +837,9 @@ public class OutboundController
                                                                                          null,
                                                                                          sCustom1,
                                                                                          sCustom2,
-                                                                                         sCustom3);
+                                                                                         sCustom3,
+                                                                                         eMlsType,
+                                                                                         sRequestedAS4MessageID);
       if (aSubmitResult.isFailure ())
       {
         // Deliberately kept at 400 - this endpoint answered 400 before the structured error body
@@ -781,7 +877,7 @@ public class OutboundController
   @ApiResponses ({ @ApiResponse (responseCode = "200",
                                  description = "Document fetched, accepted and sent successfully"),
                    @ApiResponse (responseCode = "400",
-                                 description = "Outbound S3 disabled, missing required fields, invalid identifiers, missing SBDH parameters for a non-XML document type, or S3 fetch failed"),
+                                 description = "Outbound S3 disabled, missing required fields, invalid identifiers, missing SBDH parameters for a non-XML document type, invalid MLS type, an AS4 message ID that is invalid or was already used, or S3 fetch failed"),
                    @ApiResponse (responseCode = "401",
                                  description = "Missing or invalid API token",
                                  content = @Content),
@@ -823,6 +919,17 @@ public class OutboundController
                                                                       aRequest.getCustom3 ());
     if (aCustomErr != null)
       return aCustomErr;
+
+    final ResponseEntity <String> aMlsTypeErr = validateMlsType (aRequest.getMlsType ());
+    if (aMlsTypeErr != null)
+      return aMlsTypeErr;
+    final EPeppolMLSType eMlsType = EPeppolMLSType.getFromIDOrNull (aRequest.getMlsType ());
+
+    final ResponseEntity <String> aAS4MessageIDErr = validateAS4MessageID (aRequest.getRequestedAS4MessageID ());
+    if (aAS4MessageIDErr != null)
+      return aAS4MessageIDErr;
+    final String sRequestedAS4MessageID = StringHelper.isNotEmpty (aRequest.getRequestedAS4MessageID ()) ? aRequest.getRequestedAS4MessageID ()
+                                                                                                : null;
 
     final String sEffectiveSbdhInstanceID = StringHelper.isNotEmpty (aRequest.getSbdhInstanceID ()) ? aRequest.getSbdhInstanceID ()
                                                                                                     : PeppolSBDHData.createRandomSBDHInstanceIdentifier ();
@@ -909,22 +1016,11 @@ public class OutboundController
     }
 
     // Build S3 client for the sender's bucket
-
-    final S3ClientBuilder aS3Builder = S3Client.builder ().region (aRegion);
-    final String sOutboundEndpoint = APCoreConfig.getOutboundS3Endpoint ();
-    if (StringHelper.isNotEmpty (sOutboundEndpoint))
-      aS3Builder.endpointOverride (URI.create (sOutboundEndpoint));
-    if (APCoreConfig.isOutboundS3PathStyleAccess ())
-      aS3Builder.forcePathStyle (Boolean.TRUE);
-    final String sAccessKeyID = APCoreConfig.getOutboundS3AccessKeyID ();
-    final String sSecretAccessKey = APCoreConfig.getOutboundS3SecretAccessKey ();
-    if (StringHelper.isNotEmpty (sAccessKeyID) && StringHelper.isNotEmpty (sSecretAccessKey))
-    {
-      aS3Builder.credentialsProvider (StaticCredentialsProvider.create (AwsBasicCredentials.create (sAccessKeyID,
-                                                                                                    sSecretAccessKey)));
-    }
-
-    try (final S3Client aS3Client = aS3Builder.build ();
+    try (final S3Client aS3Client = S3ClientHelper.createS3Client (aRegion,
+                                                                   APCoreConfig.getOutboundS3Endpoint (),
+                                                                   APCoreConfig.isOutboundS3PathStyleAccess (),
+                                                                   APCoreConfig.getOutboundS3AccessKeyID (),
+                                                                   APCoreConfig.getOutboundS3SecretAccessKey ());
          final InputStream aIS = aS3Client.getObject (GetObjectRequest.builder ()
                                                                       .bucket (sS3Bucket)
                                                                       .key (aRequest.getS3Key ())
@@ -946,7 +1042,9 @@ public class OutboundController
                                                                                          aRequest.getPayloadMimeType (),
                                                                                          aRequest.getCustom1 (),
                                                                                          aRequest.getCustom2 (),
-                                                                                         aRequest.getCustom3 ());
+                                                                                         aRequest.getCustom3 (),
+                                                                                         eMlsType,
+                                                                                         sRequestedAS4MessageID);
       if (aSubmitResult.isFailure ())
       {
         return ResponseEntity.unprocessableContent ().body (_submitErrorJson (aSubmitResult));
@@ -1008,6 +1106,53 @@ public class OutboundController
     final IOutboundTransactionManager aTxMgr = APJdbcMetaManager.getOutboundTransactionMgr ();
     final IOutboundTransaction aTx = bIncludeArchive ? aTxMgr.getBySbdhInstanceIDIncludingArchive (sSbdhInstanceID)
                                                      : aTxMgr.getBySbdhInstanceID (sSbdhInstanceID);
+    if (aTx == null)
+    {
+      LOGGER.info ("No such transaction");
+      return ResponseEntity.notFound ().build ();
+    }
+
+    return ResponseEntity.ok (OutboundTransactionResponse.fromDomain (aTx));
+  }
+
+  /**
+   * Get the current status of an outbound transaction by its internal transaction ID. This is e.g.
+   * used to follow the MLS of an inbound transaction via its <code>mlsOutboundTransactionID</code>.
+   *
+   * @param sTransactionID
+   *        The internal transaction ID to look up.
+   * @param bIncludeArchive
+   *        When <code>true</code>, the archive table is searched if the transaction is no longer
+   *        present in the active table. Default is <code>false</code> (active table only).
+   * @return The transaction details, or 404 if not found.
+   * @since 0.15.0
+   */
+  @GetMapping ("/status-by-id/{transactionID}")
+  @Operation (summary = "Query outbound transaction status by internal ID",
+              description = "Returns the current status of a specific outbound transaction, identified by the internal " +
+                            "transaction ID assigned by the AP - e.g. the 'mlsOutboundTransactionID' of an inbound " +
+                            "transaction. By default only the active outbound_transaction table is searched. Pass " +
+                            "includeArchive=true to also consider archived transactions. Since 0.15.0.")
+  @ApiResponses ({ @ApiResponse (responseCode = "200", description = "Transaction found"),
+                   @ApiResponse (responseCode = "401",
+                                 description = "Missing or invalid API token",
+                                 content = @Content),
+                   @ApiResponse (responseCode = "404",
+                                 description = "No outbound transaction with the given ID",
+                                 content = @Content) })
+  public ResponseEntity <OutboundTransactionResponse> getStatusByID (@Parameter (description = "Internal transaction ID of the outbound transaction",
+                                                                                 required = true) @PathVariable ("transactionID") final String sTransactionID,
+                                                                     @Parameter (description = "When true, the archive table is consulted if the transaction is not in the active table.") @RequestParam (name = "includeArchive",
+                                                                                                                                                                                                       defaultValue = "false") final boolean bIncludeArchive)
+  {
+    LOGGER.info ("Checking for status of outbound transaction with ID '" +
+                 sTransactionID +
+                 "'" +
+                 (bIncludeArchive ? " (including archive)" : ""));
+
+    final IOutboundTransactionManager aTxMgr = APJdbcMetaManager.getOutboundTransactionMgr ();
+    final IOutboundTransaction aTx = bIncludeArchive ? aTxMgr.getByIDIncludingArchive (sTransactionID)
+                                                     : aTxMgr.getByID (sTransactionID);
     if (aTx == null)
     {
       LOGGER.info ("No such transaction");

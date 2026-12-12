@@ -68,7 +68,8 @@ public interface IInboundTransaction extends IHasID <String>
   String getC3SeatID ();
 
   /**
-   * @return The Subject CN of the signing certificate. Never <code>null</code>.
+   * @return The subject name of the signing certificate of C2 as RFC 2253 distinguished name - not
+   *         only its CN, despite the name of this method. Never <code>null</code>.
    */
   @NonNull
   @Nonempty
@@ -263,4 +264,20 @@ public interface IInboundTransaction extends IHasID <String>
    */
   @Nullable
   String getMlsCorrelatedOutboundTransactionID ();
+
+  /**
+   * @return When an operator closed this failed transaction as handled, or <code>null</code> if it
+   *         was not closed. A closed transaction is archived with the next archival run.
+   * @since 0.15.0
+   */
+  @Nullable
+  OffsetDateTime getClosedDT ();
+
+  /**
+   * @return The optional note that was provided when the transaction was closed, or
+   *         <code>null</code> if none was provided or the transaction was not closed.
+   * @since 0.15.0
+   */
+  @Nullable
+  String getClosedNote ();
 }

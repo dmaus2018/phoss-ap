@@ -938,6 +938,32 @@ public final class APCoreConfig
   }
 
   /**
+   * @return The duration after the successful sending of an outbound business document, within
+   *         which its MLS is expected. If it was not received by then, the notification handlers
+   *         are informed once. {@link Duration#ZERO} if the check is disabled. Never
+   *         <code>null</code> and never negative.
+   * @since 0.15.0
+   */
+  @NonNull
+  public static Duration getMlsReceptionTimeout ()
+  {
+    final Duration ret = _getDuration (APConfigurationProperties.MLS_RECEPTION_TIMEOUT,
+                                       APConfigurationProperties.MLS_RECEPTION_TIMEOUT_DEFAULT);
+    if (!ret.isNegative ())
+      return ret;
+
+    if (WARNED_INVALID_VALUES.add (APConfigurationProperties.MLS_RECEPTION_TIMEOUT))
+      LOGGER.warn ("The configuration key '" +
+                   APConfigurationProperties.MLS_RECEPTION_TIMEOUT +
+                   "' has the negative value '" +
+                   ret +
+                   "' - falling back to '" +
+                   APConfigurationProperties.MLS_RECEPTION_TIMEOUT_DEFAULT +
+                   "'");
+    return APConfigurationProperties.MLS_RECEPTION_TIMEOUT_DEFAULT;
+  }
+
+  /**
    * @return The configured trigger of the positive MLS of a successfully forwarded document.
    *         Defaults to {@link EMlsSendingTrigger#AUTO}. Never <code>null</code>.
    * @since 0.13.0
@@ -1025,6 +1051,31 @@ public final class APCoreConfig
   }
 
   /**
+   * @return The maximum age of an outbound MLS for which a recoverable sending failure is retried
+   *         independent of the attempt count. Never <code>null</code> and always positive.
+   * @since 0.15.0
+   */
+  @NonNull
+  public static Duration getMlsSendingRetryMaxDuration ()
+  {
+    final Duration ret = _getDuration (APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION,
+                                       APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION_DEFAULT);
+    if (ret.isPositive ())
+      return ret;
+
+    // A non-positive duration would silently disable the MLS specific retry (PNP Rule MLS-4)
+    if (WARNED_INVALID_VALUES.add (APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION))
+      LOGGER.warn ("The configuration key '" +
+                   APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION +
+                   "' has the non-positive value '" +
+                   ret +
+                   "' - falling back to '" +
+                   APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION_DEFAULT +
+                   "'");
+    return APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION_DEFAULT;
+  }
+
+  /**
    * @return The configured duplicate detection mode for AS4 message IDs. Defaults to
    *         {@link EDuplicateDetectionMode#REJECT}. Never <code>null</code>.
    */
@@ -1046,6 +1097,32 @@ public final class APCoreConfig
     final String sVal = _getConfig ().getAsString (APConfigurationProperties.DUPLICATE_DETECTION_SBDH_MODE);
     final EDuplicateDetectionMode eRet = EDuplicateDetectionMode.getFromIDOrNull (sVal);
     return eRet != null ? eRet : EDuplicateDetectionMode.REJECT;
+  }
+
+  /**
+   * @return How long the SBDH Instance Identifier of a received document is remembered for the
+   *         duplicate detection. Never <code>null</code> and never below
+   *         {@link APConfigurationProperties#DUPLICATE_DETECTION_SBDH_RETENTION_MIN}.
+   * @since 0.15.0
+   */
+  @NonNull
+  public static Duration getDuplicateDetectionSBDHRetention ()
+  {
+    final Duration ret = _getDuration (APConfigurationProperties.DUPLICATE_DETECTION_SBDH_RETENTION,
+                                       APConfigurationProperties.DUPLICATE_DETECTION_SBDH_RETENTION_DEFAULT);
+    if (ret.compareTo (APConfigurationProperties.DUPLICATE_DETECTION_SBDH_RETENTION_MIN) >= 0)
+      return ret;
+
+    // A short retention would delete the claims of documents that are still being received
+    if (WARNED_INVALID_VALUES.add (APConfigurationProperties.DUPLICATE_DETECTION_SBDH_RETENTION))
+      LOGGER.warn ("The configuration key '" +
+                   APConfigurationProperties.DUPLICATE_DETECTION_SBDH_RETENTION +
+                   "' has the value '" +
+                   ret +
+                   "' which is below the minimum - using '" +
+                   APConfigurationProperties.DUPLICATE_DETECTION_SBDH_RETENTION_MIN +
+                   "' instead");
+    return APConfigurationProperties.DUPLICATE_DETECTION_SBDH_RETENTION_MIN;
   }
 
   /**
@@ -1088,6 +1165,20 @@ public final class APCoreConfig
   {
     return _getConfig ().getAsInt (APConfigurationProperties.ARCHIVAL_SCHEDULER_BATCH_SIZE,
                                    APConfigurationProperties.ARCHIVAL_SCHEDULER_BATCH_SIZE_DEFAULT);
+  }
+
+  /**
+   * @return The duration after which a failed transaction (status <code>rejected</code> or
+   *         <code>permanently_failed</code>) that was not closed by an operator is archived anyway.
+   *         The duration starts when the transaction reached its failed status. Default is 30
+   *         days. Never <code>null</code>.
+   * @since 0.15.0
+   */
+  @NonNull
+  public static Duration getArchivalFailedDelay ()
+  {
+    return _getDuration (APConfigurationProperties.ARCHIVAL_FAILED_DELAY,
+                         APConfigurationProperties.ARCHIVAL_FAILED_DELAY_DEFAULT);
   }
 
   /**
@@ -1234,6 +1325,32 @@ public final class APCoreConfig
   {
     return _getConfig ().getAsInt (APConfigurationProperties.PEPPOL_REPORTING_SCHEDULE_MINUTE,
                                    APConfigurationProperties.PEPPOL_REPORTING_SCHEDULE_MINUTE_DEFAULT);
+  }
+
+  /**
+   * @return The lease of the claim for creating and sending the Peppol Reports of a period. Values
+   *         below {@link APConfigurationProperties#PEPPOL_REPORTING_CLAIM_LEASE_MIN} are raised to
+   *         that minimum. Never <code>null</code>.
+   * @since 0.15.0
+   */
+  @NonNull
+  public static Duration getPeppolReportingClaimLease ()
+  {
+    final Duration ret = _getDuration (APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE,
+                                       APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE_DEFAULT);
+    if (ret.compareTo (APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE_MIN) >= 0)
+      return ret;
+
+    // A short lease would let another run take over a claim, while the first run is still sending
+    if (WARNED_INVALID_VALUES.add (APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE))
+      LOGGER.warn ("The configuration key '" +
+                   APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE +
+                   "' has the value '" +
+                   ret +
+                   "' which is below the minimum - using '" +
+                   APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE_MIN +
+                   "' instead");
+    return APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE_MIN;
   }
 
   /**

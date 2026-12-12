@@ -28,6 +28,7 @@ import java.util.List;
 import org.junit.Test;
 
 import com.helger.peppol.mls.EPeppolMLSResponseCode;
+import com.helger.peppol.sbdh.EPeppolMLSType;
 import com.helger.phoss.ap.api.codelist.EMlsReceptionStatus;
 import com.helger.phoss.ap.api.codelist.EOutboundStatus;
 import com.helger.phoss.ap.api.codelist.EReportingStatus;
@@ -85,6 +86,10 @@ public final class ObservabilityHandlersTest
       public String getCustom1 () { return "cust-1"; }
       public String getCustom2 () { return "cust-2"; }
       public String getCustom3 () { return null; }
+      public EPeppolMLSType getMlsType () { return null; }
+      public String getRequestedAS4MessageID () { return null; }
+      public OffsetDateTime getClosedDT () { return null; }
+      public String getClosedNote () { return null; }
     };
   }
 
@@ -141,6 +146,7 @@ public final class ObservabilityHandlersTest
 
     aHandler.onOutboundPermanentSendingFailure (aOutTx, "HTTP 503");
     aHandler.onOutboundPermanentSendingFailure (aOutTx, null);
+    aHandler.onOutboundMlsMissing (aOutTx, Duration.ofMinutes (25));
 
     aHandler.onPeppolReportingTSRFailure (YearMonth.now ());
     aHandler.onPeppolReportingEUSRFailure (YearMonth.now ());

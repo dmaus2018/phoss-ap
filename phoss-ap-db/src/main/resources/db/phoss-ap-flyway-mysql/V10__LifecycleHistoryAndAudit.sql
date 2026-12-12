@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS `transaction_audit_log` (
   `to_status`           VARCHAR(50),
   `attempt_count`       INT,
   `performed_by`        VARCHAR(256)  NOT NULL DEFAULT 'SYSTEM',
-  `performed_dt`        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `performed_dt`        DATETIME(6)   NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `details`             TEXT,
   PRIMARY KEY (`id`)
 );
@@ -56,7 +56,7 @@ BEGIN
       NEW.status,
       NEW.attempt_count,
       'SYSTEM',
-      CURRENT_TIMESTAMP,
+      CURRENT_TIMESTAMP(6),
       NEW.error_details
     );
   END IF;
@@ -80,7 +80,7 @@ BEGIN
       NEW.status,
       NEW.attempt_count,
       'SYSTEM',
-      CURRENT_TIMESTAMP,
+      CURRENT_TIMESTAMP(6),
       NEW.error_details
     );
   END IF;

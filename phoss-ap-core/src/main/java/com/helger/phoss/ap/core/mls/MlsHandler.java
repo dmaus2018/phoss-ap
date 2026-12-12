@@ -18,6 +18,7 @@ package com.helger.phoss.ap.core.mls;
 
 import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.util.concurrent.CompletableFuture;
 
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -205,17 +206,19 @@ public final class MlsHandler
    *
    * @param aCreationResult
    *        The result of the MLS creation. May not be <code>null</code>.
+   * @return The completion of the sending. Never <code>null</code>.
    * @since 0.13.0
    */
-  public static void sendCreatedMlsAsync (@NonNull final MlsCreationResult aCreationResult)
+  @NonNull
+  public static CompletableFuture <Void> sendCreatedMlsAsync (@NonNull final MlsCreationResult aCreationResult)
   {
     if (!aCreationResult.hasMlsTx ())
     {
       // Nothing to send - either suppressed by the MLS strategy or the creation failed
-      return;
+      return CompletableFuture.completedFuture (null);
     }
 
-    PhotonWorkerPool.getInstance ().run ("send-mls", () -> _sendCreatedMls (aCreationResult));
+    return PhotonWorkerPool.getInstance ().run ("send-mls", () -> _sendCreatedMls (aCreationResult));
   }
 
   /**
@@ -306,7 +309,22 @@ public final class MlsHandler
       return MlsCreationResult.alreadyDetermined (eResponseCode);
     }
 
-    final MlsCreationResult ret = _createClaimedInboundResultMls (aInboundTx, aOutcome);
+    MlsCreationResult ret;
+    try
+    {
+      ret = _createClaimedInboundResultMls (aInboundTx, aOutcome);
+    }
+    catch (final RuntimeException ex)
+    {
+      // E.g. storing the MLS document or persisting the outbound transaction failed
+      final String sMsg = "Failed to create the MLS for inbound transaction '" + aInboundTx.getID () + "'";
+      LOGGER.error (sMsg, ex);
+
+      for (final var aHandler : APCoreMetaManager.getAllNotificationHandlers ())
+        aHandler.onUnexpectedException ("MlsHandler._createInboundResultMls", sMsg, ex);
+      ret = MlsCreationResult.failure (eResponseCode);
+    }
+
     if (ret.isFailure ())
     {
       // The claim must not outlive a failed creation - the transaction would look answered while
@@ -443,39 +461,24 @@ public final class MlsHandler
     // MLS can never have an MLS_TO
     final String sMlsTo = null;
 
-    // The SBDH parameters are not needed for SBDH
-    final String sSbdhStandard = null;
-    final String sSbdhTypeVersion = null;
-    final String sSbdhType = null;
-    final String sPayloadMimeType = null;
-
-    // Custom fields do not apply to system-generated MLS responses
-    final String sCustom1 = null;
-    final String sCustom2 = null;
-    final String sCustom3 = null;
-
-    // Create outbound transaction
-    final String sMlsTxID = aOutboundMgr.create (ETransactionType.MLS_RESPONSE,
-                                                 aMLSSenderPID.getURIEncoded (),
-                                                 aMLSReceiverPID.getURIEncoded (),
-                                                 EPredefinedDocumentTypeIdentifier.PEPPOL_MLS_1_0.getURIEncoded (),
-                                                 EPredefinedProcessIdentifier.urn_peppol_edec_mls.getURIEncoded (),
-                                                 sMlsSbdhInstanceID,
-                                                 ESourceType.PAYLOAD_ONLY,
-                                                 sDocumentPath,
-                                                 aMlsBytes.length,
-                                                 HashHelper.sha256Hex (aMlsBytes),
-                                                 APCoreConfig.getPeppolOwnerCountryCode (),
-                                                 aCreationDT,
-                                                 sMlsTo,
-                                                 aInboundTx.getID (),
-                                                 sSbdhStandard,
-                                                 sSbdhTypeVersion,
-                                                 sSbdhType,
-                                                 sPayloadMimeType,
-                                                 sCustom1,
-                                                 sCustom2,
-                                                 sCustom3);
+    // Create outbound transaction. The SBDH parameters, the custom fields, the MLS type and a
+    // requested AS4 message ID do not apply to system-generated MLS responses
+    final String sMlsTxID = aOutboundMgr.newTransactionBuilder ()
+                                        .transactionType (ETransactionType.MLS_RESPONSE)
+                                        .senderID (aMLSSenderPID.getURIEncoded ())
+                                        .receiverID (aMLSReceiverPID.getURIEncoded ())
+                                        .docTypeID (EPredefinedDocumentTypeIdentifier.PEPPOL_MLS_1_0.getURIEncoded ())
+                                        .processID (EPredefinedProcessIdentifier.urn_peppol_edec_mls.getURIEncoded ())
+                                        .sbdhInstanceID (sMlsSbdhInstanceID)
+                                        .sourceType (ESourceType.PAYLOAD_ONLY)
+                                        .documentPath (sDocumentPath)
+                                        .documentSize (aMlsBytes.length)
+                                        .documentHash (HashHelper.sha256Hex (aMlsBytes))
+                                        .c1CountryCode (APCoreConfig.getPeppolOwnerCountryCode ())
+                                        .creationDT (aCreationDT)
+                                        .mlsTo (sMlsTo)
+                                        .mlsInboundTransactionID (aInboundTx.getID ())
+                                        .create ();
     final var aMlsTx = aOutboundMgr.getByID (sMlsTxID);
     if (aMlsTx == null)
     {
@@ -494,7 +497,9 @@ public final class MlsHandler
   }
 
   /**
-   * Send an already created MLS: hand out the optional copy and perform the AS4 transmission.
+   * Send an already created MLS: claim it, hand out the optional copy and perform the AS4
+   * transmission. Nothing is sent if the in-flight grace period after its creation is over or if it
+   * is no longer pending - the retry scheduler sends it then.
    *
    * @param aCreationResult
    *        The result of the MLS creation, which must carry an outbound MLS transaction. May not be
@@ -511,6 +516,19 @@ public final class MlsHandler
     {
       LOGGER.error ("The MLS creation result contains no outbound transaction that could be sent");
       return ESuccess.FAILURE;
+    }
+
+    // The retry scheduler claims an in-flight transaction only after the grace period, so a
+    // sending that waited longer than that in the worker pool must leave the MLS to it. The claim
+    // checks the creation date time atomically
+    if (APJdbcMetaManager.getOutboundTransactionMgr ()
+                         .claimForSending (aMlsTx.getID (), APCoreConfig.getRecoveryGracePeriodInFlight ())
+                         .isFailure ())
+    {
+      LOGGER.info ("The MLS of outbound transaction '" +
+                   aMlsTx.getID () +
+                   "' is no longer pending or was created before the in-flight grace period - leaving it to the retry scheduler");
+      return ESuccess.SUCCESS;
     }
 
     // Optionally hand C4 a copy of the MLS we are about to send - AP, AB and RE alike

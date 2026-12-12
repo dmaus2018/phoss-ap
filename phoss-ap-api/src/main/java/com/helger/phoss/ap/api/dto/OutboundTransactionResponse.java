@@ -64,7 +64,7 @@ public class OutboundTransactionResponse
   @Schema (description = "When the transaction was created (ISO-8601, UTC)", example = "2026-03-27T14:30:00Z")
   private String createdDT;
 
-  @Schema (description = "When the transaction was successfully completed; null if not yet completed",
+  @Schema (description = "When the transaction reached a final status - successfully, or since 0.15.0 also by failing; null if not yet completed",
            example = "2026-03-27T14:30:05Z",
            nullable = true)
   private String completedDT;
@@ -92,6 +92,25 @@ public class OutboundTransactionResponse
 
   @Schema (description = "Third optional custom field (max 255 characters); null if not set", nullable = true)
   private String custom3;
+
+  @Schema (description = "MLS_TYPE requested for this transaction, or taken from a pre-built SBD; null if the configured default applies. Since 0.15.0.",
+           allowableValues = { "FAILURE_ONLY", "ALWAYS_SEND" },
+           nullable = true)
+  private String mlsType;
+
+  @Schema (description = "AS4 message ID requested by the submitter for the first sending attempt; null if a random one is used. Since 0.15.0.",
+           nullable = true)
+  private String requestedAS4MessageID;
+
+  @Schema (description = "When an operator closed this failed transaction (status rejected or permanently_failed) as handled; " +
+                         "null if it was not closed. A closed transaction is archived with the next archival run. Since 0.15.0.",
+           example = "2026-03-28T09:15:00Z",
+           nullable = true)
+  private String closedDT;
+
+  @Schema (description = "The optional note that was provided when the transaction was closed; null if none. Since 0.15.0.",
+           nullable = true)
+  private String closedNote;
 
   /**
    * Default constructor for JSON deserialization.
@@ -128,6 +147,10 @@ public class OutboundTransactionResponse
     aResp.custom1 = aTx.getCustom1 ();
     aResp.custom2 = aTx.getCustom2 ();
     aResp.custom3 = aTx.getCustom3 ();
+    aResp.mlsType = aTx.getMlsType () != null ? aTx.getMlsType ().getID () : null;
+    aResp.requestedAS4MessageID = aTx.getRequestedAS4MessageID ();
+    aResp.closedDT = aTx.getClosedDT () != null ? aTx.getClosedDT ().toString () : null;
+    aResp.closedNote = aTx.getClosedNote ();
     return aResp;
   }
 
@@ -399,5 +422,74 @@ public class OutboundTransactionResponse
   public void setCustom3 (final String s)
   {
     custom3 = s;
+  }
+
+  /** @return the MLS type of the transaction */
+  public String getMlsType ()
+  {
+    return mlsType;
+  }
+
+  /**
+   * @param s
+   *        The MLS type to set.
+   */
+  public void setMlsType (final String s)
+  {
+    mlsType = s;
+  }
+
+  /** @return the AS4 message ID requested by the submitter */
+  public String getRequestedAS4MessageID ()
+  {
+    return requestedAS4MessageID;
+  }
+
+  /**
+   * @param s
+   *        The requested AS4 message ID to set.
+   */
+  public void setRequestedAS4MessageID (final String s)
+  {
+    requestedAS4MessageID = s;
+  }
+
+  /**
+   * @return the date-time when the failed transaction was closed as a string, or <code>null</code>
+   *         if it was not closed
+   * @since 0.15.0
+   */
+  public String getClosedDT ()
+  {
+    return closedDT;
+  }
+
+  /**
+   * @param s
+   *        The closing date-time to set.
+   * @since 0.15.0
+   */
+  public void setClosedDT (final String s)
+  {
+    closedDT = s;
+  }
+
+  /**
+   * @return the note provided when the transaction was closed, or <code>null</code> if none
+   * @since 0.15.0
+   */
+  public String getClosedNote ()
+  {
+    return closedNote;
+  }
+
+  /**
+   * @param s
+   *        The closing note to set.
+   * @since 0.15.0
+   */
+  public void setClosedNote (final String s)
+  {
+    closedNote = s;
   }
 }

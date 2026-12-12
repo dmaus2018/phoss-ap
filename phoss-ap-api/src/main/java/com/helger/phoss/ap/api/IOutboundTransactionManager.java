@@ -16,6 +16,7 @@
  */
 package com.helger.phoss.ap.api;
 
+import java.time.Duration;
 import java.time.OffsetDateTime;
 
 import org.jspecify.annotations.NonNull;
@@ -25,6 +26,7 @@ import com.helger.annotation.Nonnegative;
 import com.helger.annotation.style.ReturnsMutableCopy;
 import com.helger.base.state.ESuccess;
 import com.helger.collection.commons.ICommonsList;
+import com.helger.peppol.sbdh.EPeppolMLSType;
 import com.helger.phoss.ap.api.codelist.EMlsReceptionStatus;
 import com.helger.phoss.ap.api.codelist.EOutboundStatus;
 import com.helger.phoss.ap.api.codelist.EReportingStatus;
@@ -89,7 +91,15 @@ public interface IOutboundTransactionManager
    *        Second optional custom field (max 255 characters). May be <code>null</code>.
    * @param sCustom3
    *        Third optional custom field (max 255 characters). May be <code>null</code>.
+   * @param eMlsType
+   *        Optional MLS_TYPE of this transaction. May be <code>null</code> to use the configured
+   *        default at sending time. For a pre-built SBD this is the MLS_TYPE contained in the SBDH.
+   *        Since 0.15.0.
+   * @param sRequestedAS4MessageID
+   *        Optional AS4 message ID requested by the submitter for the first sending attempt. May be
+   *        <code>null</code> to use a random one. Since 0.15.0.
    * @return The ID of the created transaction. Only <code>null</code> if insertion fails.
+   * @see #newTransactionBuilder()
    */
   @Nullable
   String create (@NonNull ETransactionType eTransactionType,
@@ -112,7 +122,23 @@ public interface IOutboundTransactionManager
                  @Nullable String sPayloadMimeType,
                  @Nullable String sCustom1,
                  @Nullable String sCustom2,
-                 @Nullable String sCustom3);
+                 @Nullable String sCustom3,
+                 @Nullable EPeppolMLSType eMlsType,
+                 @Nullable String sRequestedAS4MessageID);
+
+  /**
+   * Create a new builder for an outbound transaction. The builder calls
+   * {@link #create(ETransactionType, String, String, String, String, String, ESourceType, String, long, String, String, OffsetDateTime, String, String, String, String, String, String, String, String, String, EPeppolMLSType, String)}
+   * of this manager.
+   *
+   * @return A new builder. Never <code>null</code>.
+   * @since 0.15.0
+   */
+  @NonNull
+  default OutboundTransactionBuilder newTransactionBuilder ()
+  {
+    return new OutboundTransactionBuilder (this);
+  }
 
   /**
    * Look up a transaction by its unique ID.
@@ -148,6 +174,18 @@ public interface IOutboundTransactionManager
   boolean containsTransactionWithID (@NonNull String sID);
 
   /**
+   * Check if an outbound transaction in the active {@code outbound_transaction} table or in the
+   * {@code outbound_transaction_archive} table already requested the provided AS4 message ID.
+   *
+   * @param sAS4MessageID
+   *        The AS4 message ID to check. May not be <code>null</code>.
+   * @return <code>true</code> if the AS4 message ID was already requested, <code>false</code> if
+   *         not.
+   * @since 0.15.0
+   */
+  boolean containsRequestedAS4MessageIDIncludingArchive (@NonNull String sAS4MessageID);
+
+  /**
    * Look up a transaction by its SBDH Instance Identifier. Searches the active
    * {@code outbound_transaction} table only.
    *
@@ -178,7 +216,8 @@ public interface IOutboundTransactionManager
    * @param sID
    *        The transaction ID. Never <code>null</code>.
    * @param eStatus
-   *        The new status. Never <code>null</code>.
+   *        The new status. Never <code>null</code>. If it is a failed final state (see
+   *        {@link EOutboundStatus#isFailedFinalState()}), the completion date time is set as well.
    * @return {@link ESuccess}
    */
   @NonNull
@@ -196,6 +235,24 @@ public interface IOutboundTransactionManager
    */
   @NonNull
   ESuccess claimForRetry (@NonNull String sID);
+
+  /**
+   * Atomically claim a created transaction for its sending: change its status from
+   * {@link EOutboundStatus#PENDING} or {@link EOutboundStatus#RECOVERING} to
+   * {@link EOutboundStatus#SENDING}. This fails if the transaction is already being sent or is
+   * finished, or if it was created at or before the provided grace period ago - from then on, the
+   * retry scheduler may claim it.
+   *
+   * @param sID
+   *        The transaction ID. Never <code>null</code>.
+   * @param aGracePeriod
+   *        The duration after the creation of the transaction, within which it may be claimed.
+   *        Never <code>null</code>.
+   * @return {@link ESuccess#SUCCESS} if this call claimed the transaction.
+   * @since 0.15.0
+   */
+  @NonNull
+  ESuccess claimForSending (@NonNull String sID, @NonNull Duration aGracePeriod);
 
   /**
    * Mark all transactions in {@link EOutboundStatus#PENDING} or {@link EOutboundStatus#SENDING} as
@@ -218,7 +275,8 @@ public interface IOutboundTransactionManager
    * @param sID
    *        The transaction ID. Never <code>null</code>.
    * @param eStatus
-   *        The new status. Never <code>null</code>.
+   *        The new status. Never <code>null</code>. If it is a failed final state (see
+   *        {@link EOutboundStatus#isFailedFinalState()}), the completion date time is set as well.
    * @param nAttemptCount
    *        The updated attempt count.
    * @param aNextRetryDT
@@ -295,6 +353,58 @@ public interface IOutboundTransactionManager
   ICommonsList <IOutboundTransaction> getAllInTransmission ();
 
   /**
+   * Get all successfully sent outbound business documents that are still waiting for their MLS,
+   * ordered by the date time they were sent. Not contained are
+   * <ul>
+   * <li>transactions with the MLS type {@link EPeppolMLSType#FAILURE_ONLY}, because C3 only sends
+   * an MLS for a rejection, so no MLS is the regular outcome, and</li>
+   * <li>transactions with a custom <code>MLS_TO</code>, because their MLS is sent to that receiver
+   * and not necessarily to this AP.</li>
+   * </ul>
+   * <p>
+   * The result is not limited, so it contains all waiting transactions of the live table. A limit
+   * or paging may be added in a future version.
+   * </p>
+   *
+   * @param aMaxCompletedDT
+   *        If not <code>null</code>, only transactions sent before this date time are returned. If
+   *        <code>null</code>, all waiting transactions are returned.
+   * @param eDefaultMlsType
+   *        The MLS type that applies to the transactions without an own MLS type - the configured
+   *        default at sending time. May not be <code>null</code>.
+   * @return The list of transactions. Never <code>null</code>.
+   * @since 0.15.0
+   */
+  @NonNull
+  @ReturnsMutableCopy
+  ICommonsList <IOutboundTransaction> getAllWaitingForMls (@Nullable OffsetDateTime aMaxCompletedDT,
+                                                           @NonNull EPeppolMLSType eDefaultMlsType);
+
+  /**
+   * Get the sent outbound business documents waiting for their MLS (see
+   * {@link #getAllWaitingForMls(OffsetDateTime, EPeppolMLSType)}) that were sent before the
+   * provided date time and that were not yet notified as missing their MLS. A transaction counts as
+   * notified if there is a claim of the type {@link CPhossAP#CLAIM_TYPE_OUTBOUND_MLS_MISSING} that
+   * is either done or has an active lease. The transactions are not locked - claim each one before
+   * notifying.
+   *
+   * @param nBatchSize
+   *        Maximum number of transactions to return. Must be &gt; 0.
+   * @param aMaxCompletedDT
+   *        Only transactions sent before this date time are returned. May not be <code>null</code>.
+   * @param eDefaultMlsType
+   *        The MLS type that applies to the transactions without an own MLS type - the configured
+   *        default at sending time. May not be <code>null</code>.
+   * @return The list of transactions, oldest first. Never <code>null</code>.
+   * @since 0.15.0
+   */
+  @NonNull
+  @ReturnsMutableCopy
+  ICommonsList <IOutboundTransaction> getAllForMlsMissingNotification (@Nonnegative int nBatchSize,
+                                                                       @NonNull OffsetDateTime aMaxCompletedDT,
+                                                                       @NonNull EPeppolMLSType eDefaultMlsType);
+
+  /**
    * Get failed and recovering outbound transactions eligible for retry. They are not locked - claim
    * each one with {@link #claimForRetry(String)} before processing it.
    *
@@ -307,15 +417,45 @@ public interface IOutboundTransactionManager
   ICommonsList <IOutboundTransaction> getAllForRetry (@Nonnegative int nBatchSize);
 
   /**
-   * Get completed outbound transactions eligible for archival.
+   * Close a failed transaction as handled by an operator. Only a transaction in a failed final state
+   * (see {@link EOutboundStatus#isFailedFinalState()}) that is not closed yet can be closed. A
+   * closed transaction is archived with the next archival run.
+   *
+   * @param sID
+   *        The transaction ID. Never <code>null</code>.
+   * @param sNote
+   *        An optional note on how the failure was handled. May be <code>null</code>.
+   * @return {@link ESuccess#SUCCESS} if this call closed the transaction, {@link ESuccess#FAILURE}
+   *         if it does not exist, is not in a failed final state or is already closed.
+   * @since 0.15.0
+   */
+  @NonNull
+  ESuccess close (@NonNull String sID, @Nullable String sNote);
+
+  /**
+   * Get completed outbound transactions eligible for archival. These are successfully sent
+   * transactions whose Peppol Reporting is done, and failed transactions (see
+   * {@link EOutboundStatus#isFailedFinalState()}) that were either closed or completed before the
+   * provided cutoff. A sent transaction that is still waiting for its MLS is only eligible once it
+   * was sent before the MLS pending cutoff, so that a late MLS can still be correlated and a missing
+   * MLS can still be notified.
    *
    * @param nBatchSize
    *        Maximum number of transactions to return.
+   * @param aFailedCutoffDT
+   *        Failed transactions completed before this date time are archived even if they were not
+   *        closed. Never <code>null</code>.
+   * @param aMlsPendingCutoffDT
+   *        Sent transactions still waiting for their MLS are only archived if they were sent before
+   *        this date time. Never <code>null</code>.
    * @return The list of transactions. Never <code>null</code>.
+   * @since 0.15.0 - the cutoff parameters
    */
   @NonNull
   @ReturnsMutableCopy
-  ICommonsList <IOutboundTransaction> getAllForArchival (@Nonnegative int nBatchSize);
+  ICommonsList <IOutboundTransaction> getAllForArchival (@Nonnegative int nBatchSize,
+                                                         @NonNull OffsetDateTime aFailedCutoffDT,
+                                                         @NonNull OffsetDateTime aMlsPendingCutoffDT);
 
   /**
    * Get historical transactions with pagination.

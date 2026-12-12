@@ -451,6 +451,48 @@ public final class APConfigurationProperties
   public static final Duration VERIFICATION_DEFERRED_MAX_DURATION_DEFAULT = Duration.ofHours (12);
   public static final String VERIFICATION_PHORM_URL = "verification.phorm.url";
   public static final String VERIFICATION_PHORM_TOKEN = "verification.phorm.token";
+  /**
+   * The configuration key prefix for the HTTP client settings of all calls to the phorm Validation
+   * Service. All configuration keys of ph-httpclient <code>HttpClientSettingsConfig</code> can be
+   * used with this prefix, e.g. <code>verification.phorm.http.timeout.response</code> or
+   * <code>verification.phorm.http.proxy.host</code>.
+   *
+   * @since 0.15.0
+   */
+  public static final String VERIFICATION_PHORM_HTTP_CONFIG_PREFIX = "verification.phorm.";
+  /**
+   * The connect timeout for all calls to the phorm Validation Service. The default equals the
+   * previously used HTTP client default.
+   *
+   * @since 0.15.0
+   */
+  public static final String VERIFICATION_PHORM_HTTP_TIMEOUT_CONNECT = VERIFICATION_PHORM_HTTP_CONFIG_PREFIX +
+                                                                       "http.timeout.connect";
+  /** @since 0.15.0 */
+  public static final Duration VERIFICATION_PHORM_HTTP_TIMEOUT_CONNECT_DEFAULT = Duration.ofSeconds (5);
+  /**
+   * The response (read) timeout for all calls to the phorm Validation Service. Large documents may
+   * take phorm considerably longer to validate than the previously used HTTP client default of 10
+   * seconds.
+   *
+   * @since 0.15.0
+   */
+  public static final String VERIFICATION_PHORM_HTTP_TIMEOUT_RESPONSE = VERIFICATION_PHORM_HTTP_CONFIG_PREFIX +
+                                                                        "http.timeout.response";
+  /** @since 0.15.0 */
+  public static final Duration VERIFICATION_PHORM_HTTP_TIMEOUT_RESPONSE_DEFAULT = Duration.ofMinutes (2);
+  /**
+   * The response (read) timeout for the calls to the phorm Validation Service that verify an
+   * inbound document. It replaces {@link #VERIFICATION_PHORM_HTTP_TIMEOUT_RESPONSE} for inbound
+   * documents, because the inbound verification runs before the AS4 receipt is returned: a longer
+   * wait makes C2 run into its own timeout and send the document again.
+   *
+   * @since 0.15.0
+   */
+  public static final String VERIFICATION_PHORM_INBOUND_HTTP_TIMEOUT_RESPONSE = VERIFICATION_PHORM_HTTP_CONFIG_PREFIX +
+                                                                                "inbound.http.timeout.response";
+  /** @since 0.15.0 */
+  public static final Duration VERIFICATION_PHORM_INBOUND_HTTP_TIMEOUT_RESPONSE_DEFAULT = Duration.ofSeconds (45);
 
   // MLS
   public static final String MLS_SENDING_ENABLED = "mls.sending.enabled";
@@ -464,6 +506,26 @@ public final class APConfigurationProperties
   public static final Duration MLS_SENDING_API_TIMEOUT_DEFAULT = Duration.ofMinutes (5);
   /** @since 0.13.0 */
   public static final String MLS_SENDING_API_TIMEOUT_CODE = "mls.sending.api.timeout.code";
+  /**
+   * An outbound MLS is retried independent of the maximum number of attempts (PNP Rule MLS-4),
+   * until it is older than this, measured from its creation. Then it fails permanently at its next
+   * failure, once it has had the maximum number of attempts in total.
+   *
+   * @since 0.15.0
+   */
+  public static final String MLS_SENDING_RETRY_MAX_DURATION = "mls.sending.retry-max-duration";
+  /** @since 0.15.0 */
+  public static final Duration MLS_SENDING_RETRY_MAX_DURATION_DEFAULT = Duration.ofHours (24);
+  /**
+   * If no MLS was received for a sent outbound business document within this duration after it was
+   * sent, the notification handlers are informed once. The default is the 25 minutes of the MLS-2
+   * SLA of the Peppol Network Policy. A value of zero disables the check.
+   *
+   * @since 0.15.0
+   */
+  public static final String MLS_RECEPTION_TIMEOUT = "mls.reception.timeout";
+  /** @since 0.15.0 */
+  public static final Duration MLS_RECEPTION_TIMEOUT_DEFAULT = Duration.ofMinutes (25);
 
   // Reporting
   public static final String PEPPOL_REPORTING_SCHEDULE_ENABLED = "peppol.reporting.schedule.enabled";
@@ -474,6 +536,19 @@ public final class APConfigurationProperties
   public static final int PEPPOL_REPORTING_SCHEDULE_HOUR_DEFAULT = 6;
   public static final String PEPPOL_REPORTING_SCHEDULE_MINUTE = "peppol.reporting.schedule.minute";
   public static final int PEPPOL_REPORTING_SCHEDULE_MINUTE_DEFAULT = 7;
+  /**
+   * The lease of the claim that makes sure only one instance creates and sends the Peppol Reports
+   * of a period. After the lease expired, another run may take over a claim that was not finished
+   * (e.g. because the instance stopped during the run). Values below
+   * {@link #PEPPOL_REPORTING_CLAIM_LEASE_MIN} are raised to that minimum.
+   *
+   * @since 0.15.0
+   */
+  public static final String PEPPOL_REPORTING_CLAIM_LEASE = "peppol.reporting.claim.lease";
+  /** @since 0.15.0 */
+  public static final Duration PEPPOL_REPORTING_CLAIM_LEASE_DEFAULT = Duration.ofHours (1);
+  /** @since 0.15.0 */
+  public static final Duration PEPPOL_REPORTING_CLAIM_LEASE_MIN = Duration.ofMinutes (10);
   /**
    * Comma separated list of participant identifiers that are excluded from Peppol Reporting. Each
    * entry may either be URI encoded (like <code>iso6523-actorid-upis::9915:test</code>) or use the
@@ -486,6 +561,18 @@ public final class APConfigurationProperties
   // Duplicate detection
   public static final String DUPLICATE_DETECTION_AS4_MODE = "duplicate.detection.as4.mode";
   public static final String DUPLICATE_DETECTION_SBDH_MODE = "duplicate.detection.sbdh.mode";
+  /**
+   * How long the SBDH Instance Identifier of a received document is remembered for the duplicate
+   * detection, independent of the archival and the cleanup of the transaction itself. Values below
+   * {@link #DUPLICATE_DETECTION_SBDH_RETENTION_MIN} are raised to that minimum.
+   *
+   * @since 0.15.0
+   */
+  public static final String DUPLICATE_DETECTION_SBDH_RETENTION = "duplicate.detection.sbdh.retention";
+  /** @since 0.15.0 */
+  public static final Duration DUPLICATE_DETECTION_SBDH_RETENTION_DEFAULT = Duration.ofDays (90);
+  /** @since 0.15.0 */
+  public static final Duration DUPLICATE_DETECTION_SBDH_RETENTION_MIN = Duration.ofDays (1);
 
   // Archival
   public static final String ARCHIVAL_SCHEDULER_ENABLED = "archival.scheduler.enabled";
@@ -505,6 +592,10 @@ public final class APConfigurationProperties
   public static final long ARCHIVAL_SCHEDULER_INTERVAL_MS_DEFAULT = 3_600_000L;
   public static final String ARCHIVAL_SCHEDULER_BATCH_SIZE = "archival.scheduler.batch-size";
   public static final int ARCHIVAL_SCHEDULER_BATCH_SIZE_DEFAULT = 100;
+  /** @since 0.15.0 */
+  public static final String ARCHIVAL_FAILED_DELAY = "archival.failed.delay";
+  /** @since 0.15.0 */
+  public static final Duration ARCHIVAL_FAILED_DELAY_DEFAULT = Duration.ofDays (30);
 
   // Cleanup of archived transactions (since 0.9.0)
   public static final String CLEANUP_SCHEDULER_ENABLED = "cleanup.scheduler.enabled";

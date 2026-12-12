@@ -36,6 +36,7 @@ import com.helger.phase4.duplicate.IAS4DuplicateManager;
 import com.helger.phoss.ap.api.IArchivalManager;
 import com.helger.phoss.ap.api.IInboundForwardingAttemptManager;
 import com.helger.phoss.ap.api.IInboundTransactionManager;
+import com.helger.phoss.ap.api.IClaimManager;
 import com.helger.phoss.ap.api.IOutboundSendingAttemptManager;
 import com.helger.phoss.ap.api.IOutboundTransactionManager;
 import com.helger.phoss.ap.api.ITransactionAuditManager;
@@ -70,6 +71,7 @@ public final class APJdbcMetaManager extends AbstractGlobalSingleton
   private MlsMetricsManagerJdbc m_aMlsMetricsMgr;
   private AS4DuplicateManagerJdbc m_aAS4DuplicateMgr;
   private ITransactionAuditManager m_aTransactionAuditMgr;
+  private ClaimManagerJdbc m_aClaimMgr;
 
   /**
    * @deprecated Only called via reflection
@@ -144,12 +146,13 @@ public final class APJdbcMetaManager extends AbstractGlobalSingleton
       final var aTimestampMgr = APBasicMetaManager.getTimestampMgr ();
       m_aOutboundTxMgr = new OutboundTransactionManagerJdbc (aTimestampMgr, sTableNamePrefix);
       m_aOutboundAttemptMgr = new OutboundSendingAttemptManagerJdbc (aTimestampMgr, sTableNamePrefix);
-      m_aInboundTxMgr = new InboundTransactionManagerJdbc (aTimestampMgr, sTableNamePrefix);
+      m_aInboundTxMgr = new InboundTransactionManagerJdbc (aTimestampMgr, sTableNamePrefix, eDBType);
       m_aInboundAttemptMgr = new InboundForwardingAttemptManagerJdbc (aTimestampMgr, sTableNamePrefix);
-      m_aArchivalMgr = new ArchivalManagerJdbc (aTimestampMgr, sTableNamePrefix);
+      m_aArchivalMgr = new ArchivalManagerJdbc (aTimestampMgr, sTableNamePrefix, eDBType);
       m_aMlsMetricsMgr = new MlsMetricsManagerJdbc (aTimestampMgr, sTableNamePrefix);
       m_aAS4DuplicateMgr = new AS4DuplicateManagerJdbc (aTimestampMgr, sTableNamePrefix);
       m_aTransactionAuditMgr = new TransactionAuditManagerJdbc (aTimestampMgr, sTableNamePrefix);
+      m_aClaimMgr = new ClaimManagerJdbc (aTimestampMgr, sTableNamePrefix);
 
       LOGGER.info (ClassHelper.getClassLocalName (this) + " was initialized");
     }
@@ -255,5 +258,15 @@ public final class APJdbcMetaManager extends AbstractGlobalSingleton
   public static ITransactionAuditManager getTransactionAuditMgr ()
   {
     return getInstance ().m_aTransactionAuditMgr;
+  }
+
+  /**
+   * @return The claim manager. Never <code>null</code>.
+   * @since 0.15.0
+   */
+  @NonNull
+  public static IClaimManager getClaimMgr ()
+  {
+    return getInstance ().m_aClaimMgr;
   }
 }

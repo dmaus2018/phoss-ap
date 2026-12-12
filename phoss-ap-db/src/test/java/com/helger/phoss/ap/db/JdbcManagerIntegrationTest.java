@@ -22,14 +22,18 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 import org.junit.ClassRule;
 import org.junit.Test;
 
@@ -37,6 +41,7 @@ import com.helger.base.state.EChange;
 import com.helger.base.state.EContinue;
 import com.helger.base.timing.StopWatch;
 import com.helger.base.wrapper.Wrapper;
+import com.helger.collection.commons.CommonsArrayList;
 import com.helger.collection.commons.ICommonsList;
 import com.helger.db.api.helper.DBSystemHelper;
 import com.helger.db.jdbc.callback.ConstantPreparedStatementDataProvider;
@@ -48,9 +53,11 @@ import com.helger.peppol.mls.EPeppolMLSResponseCode;
 import com.helger.peppol.sbdh.EPeppolMLSType;
 import com.helger.peppolid.peppol.doctype.EPredefinedDocumentTypeIdentifier;
 import com.helger.peppolid.peppol.process.EPredefinedProcessIdentifier;
+import com.helger.phoss.ap.api.CPhossAP;
 import com.helger.phoss.ap.api.IArchivalManager;
 import com.helger.phoss.ap.api.IInboundForwardingAttemptManager;
 import com.helger.phoss.ap.api.IInboundTransactionManager;
+import com.helger.phoss.ap.api.IClaimManager;
 import com.helger.phoss.ap.api.IOutboundSendingAttemptManager;
 import com.helger.phoss.ap.api.IOutboundTransactionManager;
 import com.helger.phoss.ap.api.ITransactionAuditManager;
@@ -66,6 +73,7 @@ import com.helger.phoss.ap.api.model.IInboundForwardingAttempt;
 import com.helger.phoss.ap.api.model.IInboundTransaction;
 import com.helger.phoss.ap.api.model.IOutboundSendingAttempt;
 import com.helger.phoss.ap.api.model.IOutboundTransaction;
+import com.helger.phoss.ap.api.model.ClaimResult;
 import com.helger.phoss.ap.api.model.ITransactionAuditItem;
 import com.helger.phoss.ap.basic.APBasicMetaManager;
 import com.helger.scope.mock.ScopeTestRule;
@@ -121,7 +129,8 @@ public final class JdbcManagerIntegrationTest
       final ICommonsList <DBResultRow> aRows = aExecutor.queryAll ("SELECT id FROM " +
                                                                    sTableNamePrefix +
                                                                    sTable +
-                                                                   " WHERE id=? FOR UPDATE",
+                                                                   " WHERE id=?" +
+                                                                   AbstractAPJdbcManager.getForUpdateClause (aJdbcConfig.getJdbcDatabaseSystemType ()),
                                                                    new ConstantPreparedStatementDataProvider (sID));
       assertEquals (1, aRows.size ());
 
@@ -135,7 +144,9 @@ public final class JdbcManagerIntegrationTest
 
   // --- OutboundTransactionManager ---
 
-  private static String _createOutboundTx ()
+  private static String _createOutboundTx (@NonNull final OffsetDateTime aCreationDT,
+                                           @Nullable final String sMlsTo,
+                                           @Nullable final EPeppolMLSType eMlsType)
   {
     return APJdbcMetaManager.getOutboundTransactionMgr ()
                             .create (ETransactionType.BUSINESS_DOCUMENT,
@@ -149,7 +160,8 @@ public final class JdbcManagerIntegrationTest
                                      1024L,
                                      "abc123hash012345678901234567890123456789012345678901234567890123",
                                      "DE",
-                                     _now (),
+                                     aCreationDT,
+                                     sMlsTo,
                                      null,
                                      null,
                                      null,
@@ -158,7 +170,25 @@ public final class JdbcManagerIntegrationTest
                                      null,
                                      null,
                                      null,
+                                     eMlsType,
                                      null);
+  }
+
+  private static String _createOutboundTx (@NonNull final OffsetDateTime aCreationDT)
+  {
+    return _createOutboundTx (aCreationDT, null, null);
+  }
+
+  // An MLS pending cutoff that holds nothing back
+  @NonNull
+  private static OffsetDateTime _noMlsHold ()
+  {
+    return _now ().plusMinutes (1);
+  }
+
+  private static String _createOutboundTx ()
+  {
+    return _createOutboundTx (_now ());
   }
 
   @Test
@@ -229,6 +259,8 @@ public final class JdbcManagerIntegrationTest
                                     null,
                                     null,
                                     null,
+                                    null,
+                                    null,
                                     null);
     assertNotNull (sID);
 
@@ -261,6 +293,8 @@ public final class JdbcManagerIntegrationTest
                                     "DE",
                                     _now (),
                                     "iso6523-actorid-upis::9915:mlsto",
+                                    null,
+                                    null,
                                     null,
                                     null,
                                     null,
@@ -301,6 +335,8 @@ public final class JdbcManagerIntegrationTest
                                     null,
                                     null,
                                     null,
+                                    null,
+                                    null,
                                     null);
     assertNotNull (sID);
 
@@ -333,6 +369,8 @@ public final class JdbcManagerIntegrationTest
                                     "0",
                                     "factur-x",
                                     "application/pdf",
+                                    null,
+                                    null,
                                     null,
                                     null,
                                     null);
@@ -372,7 +410,9 @@ public final class JdbcManagerIntegrationTest
                                     null,
                                     "my-custom-1",
                                     "my-custom-2",
-                                    "my-custom-3");
+                                    "my-custom-3",
+                                    null,
+                                    null);
     assertNotNull (sID);
 
     final IOutboundTransaction aTx = aMgr.getByID (sID);
@@ -413,6 +453,8 @@ public final class JdbcManagerIntegrationTest
                                     "hashPrebuilt",
                                     "AT",
                                     _now (),
+                                    null,
+                                    null,
                                     null,
                                     null,
                                     null,
@@ -630,6 +672,47 @@ public final class JdbcManagerIntegrationTest
   }
 
   @Test
+  public void testOutboundClaimForSending ()
+  {
+    final IOutboundTransactionManager aMgr = APJdbcMetaManager.getOutboundTransactionMgr ();
+    final Duration aGracePeriod = Duration.ofMinutes (30);
+
+    // Pending
+    final String sID = _createOutboundTx ();
+    assertTrue (aMgr.claimForSending (sID, aGracePeriod).isSuccess ());
+    assertEquals (EOutboundStatus.SENDING, aMgr.getByID (sID).getStatus ());
+    assertFalse (aMgr.claimForSending (sID, aGracePeriod).isSuccess ());
+
+    // Marked as recovering, but not yet claimed by the retry scheduler
+    final String sRecoveringID = _createOutboundTx ();
+    assertTrue (aMgr.markAllInFlightAsRecovering (_now ().plusHours (1)) >= 1);
+    assertTrue (aMgr.claimForSending (sRecoveringID, aGracePeriod).isSuccess ());
+    assertEquals (EOutboundStatus.SENDING, aMgr.getByID (sRecoveringID).getStatus ());
+
+    // Claimed by the retry scheduler first
+    final String sRetriedID = _createOutboundTx ();
+    assertTrue (aMgr.markAllInFlightAsRecovering (_now ().minusMinutes (1)) >= 1);
+    assertTrue (aMgr.claimForRetry (sRetriedID).isSuccess ());
+    assertFalse (aMgr.claimForSending (sRetriedID, aGracePeriod).isSuccess ());
+
+    // Already failed or sent
+    final String sFailedID = _createOutboundTx ();
+    assertTrue (aMgr.updateStatusAndRetry (sFailedID, EOutboundStatus.FAILED, 1, _now (), "error").isSuccess ());
+    assertFalse (aMgr.claimForSending (sFailedID, aGracePeriod).isSuccess ());
+    final String sSentID = _createOutboundTx ();
+    assertTrue (aMgr.updateStatusAndRetry (sSentID, EOutboundStatus.SENT, 1, null, null).isSuccess ());
+    assertFalse (aMgr.claimForSending (sSentID, aGracePeriod).isSuccess ());
+
+    // Created before the grace period - the retry scheduler may claim it already
+    final String sOldID = _createOutboundTx (_now ().minus (aGracePeriod).minusMinutes (1));
+    assertFalse (aMgr.claimForSending (sOldID, aGracePeriod).isSuccess ());
+    assertEquals (EOutboundStatus.PENDING, aMgr.getByID (sOldID).getStatus ());
+    assertTrue (aMgr.claimForSending (sOldID, aGracePeriod.plusMinutes (2)).isSuccess ());
+
+    assertFalse (aMgr.claimForSending ("does-not-exist", aGracePeriod).isSuccess ());
+  }
+
+  @Test
   public void testOutboundMarkAllInFlightAsRecovering ()
   {
     final IOutboundTransactionManager aMgr = APJdbcMetaManager.getOutboundTransactionMgr ();
@@ -685,9 +768,33 @@ public final class JdbcManagerIntegrationTest
     aMgr.updateStatusCompleted (sID, EOutboundStatus.SENT);
     aMgr.updateReportingStatus (sID, EReportingStatus.REPORTED);
 
-    final ICommonsList <IOutboundTransaction> aList = aMgr.getAllForArchival (100);
+    final ICommonsList <IOutboundTransaction> aList = aMgr.getAllForArchival (100, _now (), _noMlsHold ());
     assertNotNull (aList);
     assertTrue (aList.containsAny (x -> x.getID ().equals (sID)));
+  }
+
+  @Test
+  public void testOutboundGetAllForArchivalHoldsMlsPending ()
+  {
+    final IOutboundTransactionManager aMgr = APJdbcMetaManager.getOutboundTransactionMgr ();
+    final IArchivalManager aArchivalMgr = APJdbcMetaManager.getArchivalMgr ();
+    final String sID = _createOutboundTx ();
+    aMgr.updateStatusCompleted (sID, EOutboundStatus.SENT);
+    aMgr.updateReportingStatus (sID, EReportingStatus.REPORTED);
+    assertEquals (EMlsReceptionStatus.PENDING, aMgr.getByID (sID).getMlsStatus ());
+
+    // Still waiting for the MLS and sent after the cutoff: held back
+    final OffsetDateTime aPastMlsCutoff = _now ().minusMinutes (85);
+    assertFalse (aMgr.getAllForArchival (100_000, _now (), aPastMlsCutoff).containsAny (x -> x.getID ().equals (sID)));
+    assertFalse (aArchivalMgr.archiveOutboundTransaction (sID, _now (), aPastMlsCutoff).isSuccess ());
+
+    // Sent before the cutoff: archived even without an MLS
+    assertTrue (aMgr.getAllForArchival (100_000, _now (), _noMlsHold ()).containsAny (x -> x.getID ().equals (sID)));
+
+    // Once the MLS was received, the cutoff does not matter
+    aMgr.updateMlsStatus (sID, EMlsReceptionStatus.RECEIVED_AP, _now (), _uniqueID (), null);
+    assertTrue (aMgr.getAllForArchival (100_000, _now (), aPastMlsCutoff).containsAny (x -> x.getID ().equals (sID)));
+    assertTrue (aArchivalMgr.archiveOutboundTransaction (sID, _now (), aPastMlsCutoff).isSuccess ());
   }
 
   @Test
@@ -701,9 +808,204 @@ public final class JdbcManagerIntegrationTest
     aMgr.updateReportingStatus (sID, EReportingStatus.EXCLUDED);
 
     // Transactions excluded from Peppol Reporting must be archived as well
-    final ICommonsList <IOutboundTransaction> aList = aMgr.getAllForArchival (100);
+    final ICommonsList <IOutboundTransaction> aList = aMgr.getAllForArchival (100, _now (), _noMlsHold ());
     assertNotNull (aList);
     assertTrue (aList.containsAny (x -> x.getID ().equals (sID)));
+  }
+
+  @Test
+  public void testOutboundFailedFinalStateSetsCompletedDT ()
+  {
+    final IOutboundTransactionManager aMgr = APJdbcMetaManager.getOutboundTransactionMgr ();
+
+    // A retryable failure is not completed
+    final String sFailedID = _createOutboundTx ();
+    assertTrue (aMgr.updateStatusAndRetry (sFailedID, EOutboundStatus.FAILED, 1, _now (), "error").isSuccess ());
+    assertNull (aMgr.getByID (sFailedID).getCompletedDT ());
+
+    // Both failed final states are completed
+    final String sPermFailedID = _createOutboundTx ();
+    assertTrue (aMgr.updateStatusAndRetry (sPermFailedID, EOutboundStatus.PERMANENTLY_FAILED, 3, null, "error")
+                    .isSuccess ());
+    final IOutboundTransaction aPermFailedTx = aMgr.getByID (sPermFailedID);
+    assertEquals (EOutboundStatus.PERMANENTLY_FAILED, aPermFailedTx.getStatus ());
+    assertEquals (3, aPermFailedTx.getAttemptCount ());
+    assertEquals ("error", aPermFailedTx.getErrorDetails ());
+    assertNotNull (aPermFailedTx.getCompletedDT ());
+
+    final String sRejectedID = _createOutboundTx ();
+    assertTrue (aMgr.updateStatus (sRejectedID, EOutboundStatus.REJECTED).isSuccess ());
+    assertEquals (EOutboundStatus.REJECTED, aMgr.getByID (sRejectedID).getStatus ());
+    assertNotNull (aMgr.getByID (sRejectedID).getCompletedDT ());
+  }
+
+  @Test
+  public void testOutboundClose ()
+  {
+    final IOutboundTransactionManager aMgr = APJdbcMetaManager.getOutboundTransactionMgr ();
+
+    // Unknown transaction
+    assertFalse (aMgr.close ("does-not-exist", null).isSuccess ());
+
+    // Only failed transactions can be closed
+    final String sSentID = _createOutboundTx ();
+    aMgr.updateStatusCompleted (sSentID, EOutboundStatus.SENT);
+    assertFalse (aMgr.close (sSentID, "note").isSuccess ());
+    assertNull (aMgr.getByID (sSentID).getClosedDT ());
+
+    final String sID = _createOutboundTx ();
+    aMgr.updateStatusAndRetry (sID, EOutboundStatus.PERMANENTLY_FAILED, 3, null, "error");
+    assertNull (aMgr.getByID (sID).getClosedDT ());
+    assertTrue (aMgr.close (sID, "Sent again as a new transaction").isSuccess ());
+
+    final IOutboundTransaction aTx = aMgr.getByID (sID);
+    assertNotNull (aTx.getClosedDT ());
+    assertEquals ("Sent again as a new transaction", aTx.getClosedNote ());
+    // The status is not touched
+    assertEquals (EOutboundStatus.PERMANENTLY_FAILED, aTx.getStatus ());
+
+    // A closed transaction cannot be closed again - the first note stays
+    assertFalse (aMgr.close (sID, "other").isSuccess ());
+    assertEquals ("Sent again as a new transaction", aMgr.getByID (sID).getClosedNote ());
+
+    // The note is optional
+    final String sRejectedID = _createOutboundTx ();
+    aMgr.updateStatus (sRejectedID, EOutboundStatus.REJECTED);
+    assertTrue (aMgr.close (sRejectedID, null).isSuccess ());
+    assertNotNull (aMgr.getByID (sRejectedID).getClosedDT ());
+    assertNull (aMgr.getByID (sRejectedID).getClosedNote ());
+  }
+
+  @Test
+  public void testOutboundGetAllForArchivalFailed ()
+  {
+    final IOutboundTransactionManager aMgr = APJdbcMetaManager.getOutboundTransactionMgr ();
+    final String sID = _createOutboundTx ();
+    assertNotNull (sID);
+
+    // Failed transactions never get a Peppol Reporting record - the reporting status stays pending
+    aMgr.updateStatusAndRetry (sID, EOutboundStatus.PERMANENTLY_FAILED, 3, null, "error");
+    assertEquals (EReportingStatus.PENDING, aMgr.getByID (sID).getReportingStatus ());
+
+    // Failed after the cutoff and not closed: not archived yet
+    final OffsetDateTime aPastCutoff = _now ().minusDays (30);
+    assertFalse (aMgr.getAllForArchival (1000, aPastCutoff, _noMlsHold ()).containsAny (x -> x.getID ().equals (sID)));
+
+    // Failed before the cutoff: archived without being closed
+    assertTrue (aMgr.getAllForArchival (1000, _now ().plusMinutes (1), _noMlsHold ()).containsAny (x -> x.getID ().equals (sID)));
+
+    // Closed: archived independent of the cutoff
+    aMgr.close (sID, null);
+    assertTrue (aMgr.getAllForArchival (1000, aPastCutoff, _noMlsHold ()).containsAny (x -> x.getID ().equals (sID)));
+  }
+
+  @Test
+  public void testOutboundGetAllForArchivalSentNeedsReporting ()
+  {
+    final IOutboundTransactionManager aMgr = APJdbcMetaManager.getOutboundTransactionMgr ();
+    final String sID = _createOutboundTx ();
+    assertNotNull (sID);
+
+    // A sent transaction still waits for its Peppol Reporting, even if the cutoff passed
+    aMgr.updateStatusCompleted (sID, EOutboundStatus.SENT);
+    assertFalse (aMgr.getAllForArchival (1000, _now ().plusMinutes (1), _noMlsHold ()).containsAny (x -> x.getID ().equals (sID)));
+  }
+
+  @Test
+  public void testOutboundGetAllWaitingForMls ()
+  {
+    final IOutboundTransactionManager aMgr = APJdbcMetaManager.getOutboundTransactionMgr ();
+
+    final String sDefaultTypeID = _createOutboundTx (_now (), null, null);
+    aMgr.updateStatusCompleted (sDefaultTypeID, EOutboundStatus.SENT);
+    final String sAlwaysSendID = _createOutboundTx (_now (), null, EPeppolMLSType.ALWAYS_SEND);
+    aMgr.updateStatusCompleted (sAlwaysSendID, EOutboundStatus.SENT);
+    // No MLS is the regular outcome
+    final String sFailureOnlyID = _createOutboundTx (_now (), null, EPeppolMLSType.FAILURE_ONLY);
+    aMgr.updateStatusCompleted (sFailureOnlyID, EOutboundStatus.SENT);
+    // The MLS is not necessarily sent to this AP
+    final String sMlsToID = _createOutboundTx (_now (), "iso6523-actorid-upis::0242:000000", null);
+    aMgr.updateStatusCompleted (sMlsToID, EOutboundStatus.SENT);
+    // Not sent yet
+    final String sPendingID = _createOutboundTx (_now (), null, null);
+    // MLS already received
+    final String sReceivedID = _createOutboundTx (_now (), null, null);
+    aMgr.updateStatusCompleted (sReceivedID, EOutboundStatus.SENT);
+    aMgr.updateMlsStatus (sReceivedID, EMlsReceptionStatus.RECEIVED_AP, _now (), _uniqueID (), null);
+
+    ICommonsList <IOutboundTransaction> aList = aMgr.getAllWaitingForMls (null, EPeppolMLSType.ALWAYS_SEND);
+    assertTrue (aList.containsAny (x -> x.getID ().equals (sDefaultTypeID)));
+    assertTrue (aList.containsAny (x -> x.getID ().equals (sAlwaysSendID)));
+    assertFalse (aList.containsAny (x -> x.getID ().equals (sFailureOnlyID)));
+    assertFalse (aList.containsAny (x -> x.getID ().equals (sMlsToID)));
+    assertFalse (aList.containsAny (x -> x.getID ().equals (sPendingID)));
+    assertFalse (aList.containsAny (x -> x.getID ().equals (sReceivedID)));
+
+    // Without an own MLS type the configured default applies
+    aList = aMgr.getAllWaitingForMls (null, EPeppolMLSType.FAILURE_ONLY);
+    assertFalse (aList.containsAny (x -> x.getID ().equals (sDefaultTypeID)));
+    assertTrue (aList.containsAny (x -> x.getID ().equals (sAlwaysSendID)));
+    assertFalse (aList.containsAny (x -> x.getID ().equals (sFailureOnlyID)));
+
+    // Only the ones sent before the provided date time
+    aList = aMgr.getAllWaitingForMls (_now ().minusMinutes (25), EPeppolMLSType.ALWAYS_SEND);
+    assertFalse (aList.containsAny (x -> x.getID ().equals (sDefaultTypeID)));
+    aList = aMgr.getAllWaitingForMls (_now ().plusMinutes (1), EPeppolMLSType.ALWAYS_SEND);
+    assertTrue (aList.containsAny (x -> x.getID ().equals (sDefaultTypeID)));
+  }
+
+  @Test
+  public void testOutboundGetAllForMlsMissingNotification () throws Exception
+  {
+    final IOutboundTransactionManager aMgr = APJdbcMetaManager.getOutboundTransactionMgr ();
+    final IClaimManager aClaimMgr = APJdbcMetaManager.getClaimMgr ();
+    final IArchivalManager aArchivalMgr = APJdbcMetaManager.getArchivalMgr ();
+    final String sClaimType = CPhossAP.CLAIM_TYPE_OUTBOUND_MLS_MISSING;
+
+    final String sID = _createOutboundTx ();
+    aMgr.updateStatusCompleted (sID, EOutboundStatus.SENT);
+
+    // Not overdue yet
+    assertFalse (aMgr.getAllForMlsMissingNotification (100_000, _now ().minusMinutes (25), EPeppolMLSType.ALWAYS_SEND)
+                     .containsAny (x -> x.getID ().equals (sID)));
+    final OffsetDateTime aMaxCompletedDT = _now ().plusMinutes (1);
+    assertTrue (aMgr.getAllForMlsMissingNotification (100_000, aMaxCompletedDT, EPeppolMLSType.ALWAYS_SEND)
+                    .containsAny (x -> x.getID ().equals (sID)));
+
+    // Being notified
+    final ClaimResult aClaim = aClaimMgr.tryClaim (sClaimType, sID, Duration.ofHours (1), false);
+    assertTrue (aClaim.isSuccess ());
+    assertFalse (aMgr.getAllForMlsMissingNotification (100_000, aMaxCompletedDT, EPeppolMLSType.ALWAYS_SEND)
+                     .containsAny (x -> x.getID ().equals (sID)));
+
+    // A failed notification is retried
+    assertTrue (aClaimMgr.markFailed (sClaimType, sID, aClaim.getClaimToken ()).isSuccess ());
+    assertTrue (aMgr.getAllForMlsMissingNotification (100_000, aMaxCompletedDT, EPeppolMLSType.ALWAYS_SEND)
+                    .containsAny (x -> x.getID ().equals (sID)));
+
+    // An expired lease is taken over
+    final ClaimResult aShortClaim = aClaimMgr.tryClaim (sClaimType, sID, Duration.ofMillis (1), false);
+    assertTrue (aShortClaim.isSuccess ());
+    Thread.sleep (50);
+    assertTrue (aMgr.getAllForMlsMissingNotification (100_000, _now ().plusMinutes (1), EPeppolMLSType.ALWAYS_SEND)
+                    .containsAny (x -> x.getID ().equals (sID)));
+
+    // Notified - never again
+    final ClaimResult aDoneClaim = aClaimMgr.tryClaim (sClaimType, sID, Duration.ofHours (1), false);
+    assertTrue (aDoneClaim.isSuccess ());
+    assertTrue (aClaimMgr.markDone (sClaimType, sID, aDoneClaim.getClaimToken ()).isSuccess ());
+    assertFalse (aMgr.getAllForMlsMissingNotification (100_000, _now ().plusMinutes (1), EPeppolMLSType.ALWAYS_SEND)
+                     .containsAny (x -> x.getID ().equals (sID)));
+    // Still listed as waiting
+    assertTrue (aMgr.getAllWaitingForMls (null, EPeppolMLSType.ALWAYS_SEND).containsAny (x -> x.getID ().equals (sID)));
+    assertTrue (aClaimMgr.tryClaim (sClaimType, sID, Duration.ofHours (1), false).isAlreadyDone ());
+
+    // The archival removes the claim together with the transaction
+    aMgr.updateReportingStatus (sID, EReportingStatus.REPORTED);
+    assertTrue (aArchivalMgr.archiveOutboundTransaction (sID, _now (), _noMlsHold ()).isSuccess ());
+    final ClaimResult aAfterArchival = aClaimMgr.tryClaim (sClaimType, sID, Duration.ofHours (1), false);
+    assertTrue (aAfterArchival.isSuccess ());
+    aClaimMgr.markDone (sClaimType, sID, aAfterArchival.getClaimToken ());
   }
 
   // --- InboundTransactionManager ---
@@ -1089,8 +1391,9 @@ public final class JdbcManagerIntegrationTest
     // The other MLS fields are not touched
     assertNull (aMgr.getByID (sID).getMlsOutboundTransactionID ());
 
-    // Unknown transaction
-    assertTrue (aMgr.updateMlsCorrelatedOutboundTransactionID (_uniqueID (), sOutboundTxID).isFailure ());
+    // Unknown transaction - an ID of the regular length, because DB2 rejects a longer one
+    assertTrue (aMgr.updateMlsCorrelatedOutboundTransactionID (UUID.randomUUID ().toString (), sOutboundTxID)
+                    .isFailure ());
   }
 
   @Test
@@ -1317,7 +1620,7 @@ public final class JdbcManagerIntegrationTest
     final String sSbdhID = aTxMgr.getByID (sTxID).getSbdhInstanceID ();
     aTxMgr.updateStatusCompleted (sTxID, EInboundStatus.FORWARDED);
     aTxMgr.updateReportingStatus (sTxID, EReportingStatus.REPORTED);
-    assertTrue (aArchivalMgr.archiveInboundTransaction (sTxID, false).isSuccess ());
+    assertTrue (aArchivalMgr.archiveInboundTransaction (sTxID, false, _now ()).isSuccess ());
 
     // Only found including the archive
     assertNull (aTxMgr.getBySbdhInstanceID (sSbdhID));
@@ -1459,7 +1762,7 @@ public final class JdbcManagerIntegrationTest
     aMgr.updateStatusCompleted (sID, EInboundStatus.FORWARDED);
     aMgr.updateReportingStatus (sID, EReportingStatus.REPORTED);
 
-    final ICommonsList <IInboundTransaction> aList = aMgr.getAllForArchival (100, false);
+    final ICommonsList <IInboundTransaction> aList = aMgr.getAllForArchival (100, false, _now ());
     assertNotNull (aList);
     assertTrue (aList.containsAny (x -> x.getID ().equals (sID)));
   }
@@ -1475,7 +1778,7 @@ public final class JdbcManagerIntegrationTest
     aMgr.updateReportingStatus (sID, EReportingStatus.REPORTED);
 
     // A deliberately not forwarded transaction is final and must be archived as well
-    final ICommonsList <IInboundTransaction> aList = aMgr.getAllForArchival (100, false);
+    final ICommonsList <IInboundTransaction> aList = aMgr.getAllForArchival (100, false, _now ());
     assertNotNull (aList);
     assertTrue (aList.containsAny (x -> x.getID ().equals (sID)));
   }
@@ -1491,7 +1794,7 @@ public final class JdbcManagerIntegrationTest
     aMgr.updateReportingStatus (sID, EReportingStatus.EXCLUDED);
 
     // Transactions excluded from Peppol Reporting must be archived as well
-    final ICommonsList <IInboundTransaction> aList = aMgr.getAllForArchival (100, false);
+    final ICommonsList <IInboundTransaction> aList = aMgr.getAllForArchival (100, false, _now ());
     assertNotNull (aList);
     assertTrue (aList.containsAny (x -> x.getID ().equals (sID)));
   }
@@ -1507,11 +1810,11 @@ public final class JdbcManagerIntegrationTest
     aMgr.updateReportingStatus (sID, EReportingStatus.REPORTED);
 
     // Forwarded, but no MLS yet
-    assertFalse (aMgr.getAllForArchival (100, true).containsAny (x -> x.getID ().equals (sID)));
+    assertFalse (aMgr.getAllForArchival (100, true, _now ()).containsAny (x -> x.getID ().equals (sID)));
 
     // Once the MLS was determined, it may be archived
     aMgr.updateMlsFields (sID, EPeppolMLSResponseCode.ACKNOWLEDGING, null);
-    assertTrue (aMgr.getAllForArchival (100, true).containsAny (x -> x.getID ().equals (sID)));
+    assertTrue (aMgr.getAllForArchival (100, true, _now ()).containsAny (x -> x.getID ().equals (sID)));
   }
 
   @Test
@@ -1524,7 +1827,7 @@ public final class JdbcManagerIntegrationTest
     aMgr.updateStatusCompleted (sID, EInboundStatus.FORWARDED);
     aMgr.updateReportingStatus (sID, EReportingStatus.REPORTED);
 
-    assertTrue (aMgr.getAllForArchival (100, false).containsAny (x -> x.getID ().equals (sID)));
+    assertTrue (aMgr.getAllForArchival (100, false, _now ()).containsAny (x -> x.getID ().equals (sID)));
   }
 
   @Test
@@ -1548,14 +1851,119 @@ public final class JdbcManagerIntegrationTest
       aMgr.updateReportingStatus (sID, EReportingStatus.REPORTED);
     }
 
-    // Not forwarded at all
+    // Not forwarded at all - a failed transaction does not wait for its MLS either; the cutoff in the
+    // future makes it eligible without closing it
     final String sRejectedID = _createInboundTx ();
     aMgr.updateStatusCompleted (sRejectedID, EInboundStatus.REJECTED);
     aMgr.updateReportingStatus (sRejectedID, EReportingStatus.REPORTED);
 
-    final ICommonsList <IInboundTransaction> aList = aMgr.getAllForArchival (100, true);
+    final ICommonsList <IInboundTransaction> aList = aMgr.getAllForArchival (100, true, _now ().plusMinutes (1));
     for (final String sID : new String [] { sFailureOnlyID, sMlsID, sMlrID, sRejectedForwardedID, sRejectedID })
       assertTrue (sID, aList.containsAny (x -> x.getID ().equals (sID)));
+  }
+
+  @Test
+  public void testInboundFailedFinalStateSetsCompletedDT ()
+  {
+    final IInboundTransactionManager aMgr = APJdbcMetaManager.getInboundTransactionMgr ();
+
+    // A retryable failure is not completed
+    final String sFailedID = _createInboundTx ();
+    aMgr.updateStatusAndRetry (sFailedID, EInboundStatus.FORWARD_FAILED, 1, _now (), "error");
+    assertNull (aMgr.getByID (sFailedID).getCompletedDT ());
+
+    // All three update methods complete a failed final state
+    final String sID1 = _createInboundTx ();
+    assertTrue (aMgr.updateStatusAndRetry (sID1, EInboundStatus.PERMANENTLY_FAILED, 3, null, "error").isSuccess ());
+    assertEquals (EInboundStatus.PERMANENTLY_FAILED, aMgr.getByID (sID1).getStatus ());
+    assertEquals (3, aMgr.getByID (sID1).getAttemptCount ());
+    assertNotNull (aMgr.getByID (sID1).getCompletedDT ());
+
+    final String sID2 = _createInboundTx ();
+    assertTrue (aMgr.updateStatusAndNextRetry (sID2, EInboundStatus.REJECTED, null, "rejected").isSuccess ());
+    assertEquals (EInboundStatus.REJECTED, aMgr.getByID (sID2).getStatus ());
+    assertEquals ("rejected", aMgr.getByID (sID2).getErrorDetails ());
+    assertNotNull (aMgr.getByID (sID2).getCompletedDT ());
+
+    final String sID3 = _createInboundTx ();
+    assertTrue (aMgr.updateStatus (sID3, EInboundStatus.PERMANENTLY_FAILED).isSuccess ());
+    assertNotNull (aMgr.getByID (sID3).getCompletedDT ());
+  }
+
+  @Test
+  public void testInboundClose ()
+  {
+    final IInboundTransactionManager aMgr = APJdbcMetaManager.getInboundTransactionMgr ();
+
+    assertFalse (aMgr.close ("does-not-exist", null).isSuccess ());
+
+    // Only failed transactions can be closed
+    final String sForwardedID = _createInboundTx ();
+    aMgr.updateStatusCompleted (sForwardedID, EInboundStatus.FORWARDED);
+    assertFalse (aMgr.close (sForwardedID, null).isSuccess ());
+
+    final String sID = _createInboundTx ();
+    aMgr.updateStatusAndNextRetry (sID, EInboundStatus.REJECTED, null, "rejected");
+    assertTrue (aMgr.close (sID, "Accepted as is").isSuccess ());
+    final IInboundTransaction aTx = aMgr.getByID (sID);
+    assertNotNull (aTx.getClosedDT ());
+    assertEquals ("Accepted as is", aTx.getClosedNote ());
+    assertEquals (EInboundStatus.REJECTED, aTx.getStatus ());
+
+    assertFalse (aMgr.close (sID, "other").isSuccess ());
+  }
+
+  @Test
+  public void testInboundGetAllForArchivalFailed ()
+  {
+    final IInboundTransactionManager aMgr = APJdbcMetaManager.getInboundTransactionMgr ();
+    final String sID = _createInboundTx ();
+    assertNotNull (sID);
+
+    aMgr.updateStatusAndRetry (sID, EInboundStatus.PERMANENTLY_FAILED, 3, null, "error");
+    assertEquals (EReportingStatus.PENDING, aMgr.getByID (sID).getReportingStatus ());
+
+    final OffsetDateTime aPastCutoff = _now ().minusDays (30);
+    for (final boolean bExcludeMlsPending : new boolean [] { false, true })
+    {
+      assertFalse (aMgr.getAllForArchival (1000, bExcludeMlsPending, aPastCutoff)
+                       .containsAny (x -> x.getID ().equals (sID)));
+      assertTrue (aMgr.getAllForArchival (1000, bExcludeMlsPending, _now ().plusMinutes (1))
+                      .containsAny (x -> x.getID ().equals (sID)));
+    }
+
+    aMgr.close (sID, null);
+    for (final boolean bExcludeMlsPending : new boolean [] { false, true })
+      assertTrue (aMgr.getAllForArchival (1000, bExcludeMlsPending, aPastCutoff)
+                      .containsAny (x -> x.getID ().equals (sID)));
+  }
+
+  @Test
+  public void testInboundClaimForReplayRevertsClose ()
+  {
+    final IInboundTransactionManager aMgr = APJdbcMetaManager.getInboundTransactionMgr ();
+    final String sID = _createInboundTx ();
+    assertNotNull (sID);
+
+    aMgr.updateStatusAndRetry (sID, EInboundStatus.PERMANENTLY_FAILED, 3, null, "error");
+    assertTrue (aMgr.close (sID, "Handled").isSuccess ());
+
+    // A replay reopens the case
+    assertTrue (aMgr.claimForReplay (sID, EInboundStatus.PERMANENTLY_FAILED).isSuccess ());
+    final IInboundTransaction aTx = aMgr.getByID (sID);
+    assertEquals (EInboundStatus.FORWARDING, aTx.getStatus ());
+    assertNull (aTx.getClosedDT ());
+    assertNull (aTx.getClosedNote ());
+
+    // Being forwarded - not archived and cannot be closed
+    assertFalse (aMgr.getAllForArchival (1000, false, _now ().plusMinutes (1))
+                     .containsAny (x -> x.getID ().equals (sID)));
+    assertFalse (aMgr.close (sID, null).isSuccess ());
+
+    // The replay failed again: an open case, that can be closed again
+    aMgr.updateStatusAndRetry (sID, EInboundStatus.PERMANENTLY_FAILED, 4, null, "error");
+    assertNull (aMgr.getByID (sID).getClosedDT ());
+    assertTrue (aMgr.close (sID, null).isSuccess ());
   }
 
   @Test
@@ -1817,7 +2225,7 @@ public final class JdbcManagerIntegrationTest
 
     assertNotNull (aTxMgr.getByIDIncludingArchive (sTxID));
 
-    assertTrue (aArchivalMgr.archiveOutboundTransaction (sTxID).isSuccess ());
+    assertTrue (aArchivalMgr.archiveOutboundTransaction (sTxID, _now (), _noMlsHold ()).isSuccess ());
 
     assertNull (aTxMgr.getByID (sTxID));
     assertTrue (aAttemptMgr.getByTransactionID (sTxID).isEmpty ());
@@ -1840,22 +2248,22 @@ public final class JdbcManagerIntegrationTest
     aTxMgr.updateStatusCompleted (sTxID, EOutboundStatus.SENT);
     aTxMgr.updateReportingStatus (sTxID, EReportingStatus.REPORTED);
 
-    final ICommonsList <IOutboundTransaction> aBatchA = aTxMgr.getAllForArchival (1000);
+    final ICommonsList <IOutboundTransaction> aBatchA = aTxMgr.getAllForArchival (1000, _now (), _noMlsHold ());
     assertTrue (aBatchA.containsAny (x -> x.getID ().equals (sTxID)));
-    final ICommonsList <IOutboundTransaction> aBatchB = _onOtherConnection ( () -> aTxMgr.getAllForArchival (1000));
+    final ICommonsList <IOutboundTransaction> aBatchB = _onOtherConnection ( () -> aTxMgr.getAllForArchival (1000, _now (), _noMlsHold ()));
     assertTrue (aBatchB.containsAny (x -> x.getID ().equals (sTxID)));
 
     // Overlap: skipped instead of failing on the archive primary key
     assertFalse (_onOtherConnectionWhileRowLocked ("outbound_transaction",
                                                    sTxID,
-                                                   () -> aArchivalMgr.archiveOutboundTransaction (sTxID)).isSuccess ());
+                                                   () -> aArchivalMgr.archiveOutboundTransaction (sTxID, _now (), _noMlsHold ())).isSuccess ());
     assertNotNull (aTxMgr.getByID (sTxID));
 
-    assertTrue (aArchivalMgr.archiveOutboundTransaction (sTxID).isSuccess ());
+    assertTrue (aArchivalMgr.archiveOutboundTransaction (sTxID, _now (), _noMlsHold ()).isSuccess ());
     assertNull (aTxMgr.getByID (sTxID));
 
     // Already archived: no second "successful" archival
-    assertFalse (_onOtherConnection ( () -> aArchivalMgr.archiveOutboundTransaction (sTxID)).isSuccess ());
+    assertFalse (_onOtherConnection ( () -> aArchivalMgr.archiveOutboundTransaction (sTxID, _now (), _noMlsHold ())).isSuccess ());
 
     final IOutboundTransaction aArchived = aTxMgr.getBySbdhInstanceIDIncludingArchive (sSbdhID);
     assertNotNull (aArchived);
@@ -1874,19 +2282,19 @@ public final class JdbcManagerIntegrationTest
     aTxMgr.updateReportingStatus (sTxID, EReportingStatus.REPORTED);
 
     // No MLS response code, so only a candidate with bExcludeMlsPending=false
-    final ICommonsList <IInboundTransaction> aBatchA = aTxMgr.getAllForArchival (1000, false);
+    final ICommonsList <IInboundTransaction> aBatchA = aTxMgr.getAllForArchival (1000, false, _now ());
     assertTrue (aBatchA.containsAny (x -> x.getID ().equals (sTxID)));
-    final var aBatchB = _onOtherConnection ( () -> aTxMgr.getAllForArchival (1000, false));
+    final var aBatchB = _onOtherConnection ( () -> aTxMgr.getAllForArchival (1000, false, _now ()));
     assertTrue (aBatchB.containsAny (x -> x.getID ().equals (sTxID)));
 
     assertFalse (_onOtherConnectionWhileRowLocked ("inbound_transaction",
                                                    sTxID,
-                                                   () -> aArchivalMgr.archiveInboundTransaction (sTxID, false)).isSuccess ());
+                                                   () -> aArchivalMgr.archiveInboundTransaction (sTxID, false, _now ())).isSuccess ());
     assertNotNull (aTxMgr.getByID (sTxID));
 
-    assertTrue (aArchivalMgr.archiveInboundTransaction (sTxID, false).isSuccess ());
+    assertTrue (aArchivalMgr.archiveInboundTransaction (sTxID, false, _now ()).isSuccess ());
     assertNull (aTxMgr.getByID (sTxID));
-    assertFalse (_onOtherConnection ( () -> aArchivalMgr.archiveInboundTransaction (sTxID, false)).isSuccess ());
+    assertFalse (_onOtherConnection ( () -> aArchivalMgr.archiveInboundTransaction (sTxID, false, _now ())).isSuccess ());
 
     final IInboundTransaction aArchived = aTxMgr.getBySbdhInstanceIDIncludingArchive (sSbdhID);
     assertNotNull (aArchived);
@@ -1901,14 +2309,14 @@ public final class JdbcManagerIntegrationTest
 
     final String sTxID = _createOutboundTx ();
     aTxMgr.updateStatusCompleted (sTxID, EOutboundStatus.SENT);
-    assertFalse (aArchivalMgr.archiveOutboundTransaction (sTxID).isSuccess ());
+    assertFalse (aArchivalMgr.archiveOutboundTransaction (sTxID, _now (), _noMlsHold ()).isSuccess ());
 
     aTxMgr.updateReportingStatus (sTxID, EReportingStatus.REPORTED);
-    assertTrue (aTxMgr.getAllForArchival (1000).containsAny (x -> x.getID ().equals (sTxID)));
+    assertTrue (aTxMgr.getAllForArchival (1000, _now (), _noMlsHold ()).containsAny (x -> x.getID ().equals (sTxID)));
 
     // Changed after it was selected
     aTxMgr.updateStatus (sTxID, EOutboundStatus.SENDING);
-    assertFalse (aArchivalMgr.archiveOutboundTransaction (sTxID).isSuccess ());
+    assertFalse (aArchivalMgr.archiveOutboundTransaction (sTxID, _now (), _noMlsHold ()).isSuccess ());
     assertNotNull (aTxMgr.getByID (sTxID));
   }
 
@@ -1920,14 +2328,14 @@ public final class JdbcManagerIntegrationTest
 
     final String sTxID = _createInboundTx ();
     aTxMgr.updateStatusCompleted (sTxID, EInboundStatus.FORWARDED);
-    assertFalse (aArchivalMgr.archiveInboundTransaction (sTxID, false).isSuccess ());
+    assertFalse (aArchivalMgr.archiveInboundTransaction (sTxID, false, _now ()).isSuccess ());
 
     aTxMgr.updateReportingStatus (sTxID, EReportingStatus.REPORTED);
-    assertTrue (aTxMgr.getAllForArchival (1000, false).containsAny (x -> x.getID ().equals (sTxID)));
+    assertTrue (aTxMgr.getAllForArchival (1000, false, _now ()).containsAny (x -> x.getID ().equals (sTxID)));
 
     // Changed after it was selected, e.g. by a replay
     aTxMgr.updateStatus (sTxID, EInboundStatus.FORWARDING);
-    assertFalse (aArchivalMgr.archiveInboundTransaction (sTxID, false).isSuccess ());
+    assertFalse (aArchivalMgr.archiveInboundTransaction (sTxID, false, _now ()).isSuccess ());
     assertNotNull (aTxMgr.getByID (sTxID));
   }
 
@@ -1941,15 +2349,15 @@ public final class JdbcManagerIntegrationTest
     aTxMgr.updateStatusCompleted (sTxID, EInboundStatus.FORWARDED);
     aTxMgr.updateReportingStatus (sTxID, EReportingStatus.REPORTED);
     assertTrue (aTxMgr.claimMlsResponseCode (sTxID, EPeppolMLSResponseCode.ACKNOWLEDGING).isSuccess ());
-    assertTrue (aTxMgr.getAllForArchival (1000, true).containsAny (x -> x.getID ().equals (sTxID)));
+    assertTrue (aTxMgr.getAllForArchival (1000, true, _now ()).containsAny (x -> x.getID ().equals (sTxID)));
 
     // Sending the MLS failed after the selection, so it waits for its MLS again
     assertTrue (aTxMgr.releaseMlsResponseCodeClaim (sTxID).isSuccess ());
-    assertFalse (aArchivalMgr.archiveInboundTransaction (sTxID, true).isSuccess ());
+    assertFalse (aArchivalMgr.archiveInboundTransaction (sTxID, true, _now ()).isSuccess ());
     assertNotNull (aTxMgr.getByID (sTxID));
 
     // Without the MLS exclusion it is eligible
-    assertTrue (aArchivalMgr.archiveInboundTransaction (sTxID, false).isSuccess ());
+    assertTrue (aArchivalMgr.archiveInboundTransaction (sTxID, false, _now ()).isSuccess ());
     assertNull (aTxMgr.getByID (sTxID));
   }
 
@@ -1967,10 +2375,69 @@ public final class JdbcManagerIntegrationTest
     aTxMgr.updateStatusCompleted (sTxID, EInboundStatus.FORWARDED);
     aTxMgr.updateReportingStatus (sTxID, EReportingStatus.REPORTED);
 
-    assertTrue (aArchivalMgr.archiveInboundTransaction (sTxID, false).isSuccess ());
+    assertTrue (aArchivalMgr.archiveInboundTransaction (sTxID, false, _now ()).isSuccess ());
 
     assertNull (aTxMgr.getByID (sTxID));
     assertTrue (aAttemptMgr.getByTransactionID (sTxID).isEmpty ());
+  }
+
+  @Test
+  public void testArchiveClosedFailedTransactions ()
+  {
+    final IOutboundTransactionManager aOutboundMgr = APJdbcMetaManager.getOutboundTransactionMgr ();
+    final IInboundTransactionManager aInboundMgr = APJdbcMetaManager.getInboundTransactionMgr ();
+    final IArchivalManager aArchivalMgr = APJdbcMetaManager.getArchivalMgr ();
+    final OffsetDateTime aPastCutoff = _now ().minusDays (30);
+
+    final String sOutboundID = _createOutboundTx ();
+    aOutboundMgr.updateStatusAndRetry (sOutboundID, EOutboundStatus.PERMANENTLY_FAILED, 3, null, "error");
+    // Neither closed nor old enough
+    assertFalse (aArchivalMgr.archiveOutboundTransaction (sOutboundID, aPastCutoff, _noMlsHold ()).isSuccess ());
+    aOutboundMgr.close (sOutboundID, "Outbound note");
+    assertTrue (aArchivalMgr.archiveOutboundTransaction (sOutboundID, aPastCutoff, _noMlsHold ()).isSuccess ());
+    assertNull (aOutboundMgr.getByID (sOutboundID));
+    // The closing is mirrored into the archive table
+    final IOutboundTransaction aArchivedOutbound = aOutboundMgr.getByIDIncludingArchive (sOutboundID);
+    assertNotNull (aArchivedOutbound);
+    assertNotNull (aArchivedOutbound.getClosedDT ());
+    assertEquals ("Outbound note", aArchivedOutbound.getClosedNote ());
+    assertNotNull (aArchivedOutbound.getCompletedDT ());
+
+    final String sInboundID = _createInboundTx ();
+    final String sSbdhInstanceID = aInboundMgr.getByID (sInboundID).getSbdhInstanceID ();
+    aInboundMgr.updateStatusAndNextRetry (sInboundID, EInboundStatus.REJECTED, null, "rejected");
+    assertFalse (aArchivalMgr.archiveInboundTransaction (sInboundID, true, aPastCutoff).isSuccess ());
+    aInboundMgr.close (sInboundID, "Inbound note");
+    assertTrue (aArchivalMgr.archiveInboundTransaction (sInboundID, true, aPastCutoff).isSuccess ());
+    assertNull (aInboundMgr.getByID (sInboundID));
+    final IInboundTransaction aArchivedInbound = aInboundMgr.getBySbdhInstanceIDIncludingArchive (sSbdhInstanceID);
+    assertNotNull (aArchivedInbound);
+    assertEquals (sInboundID, aArchivedInbound.getID ());
+    assertNotNull (aArchivedInbound.getClosedDT ());
+    assertEquals ("Inbound note", aArchivedInbound.getClosedNote ());
+
+    // An archived transaction cannot be closed
+    assertFalse (aOutboundMgr.close (sOutboundID, null).isSuccess ());
+    assertFalse (aInboundMgr.close (sInboundID, null).isSuccess ());
+  }
+
+  @Test
+  public void testArchiveUnclosedFailedTransactionsAfterCutoff ()
+  {
+    final IOutboundTransactionManager aOutboundMgr = APJdbcMetaManager.getOutboundTransactionMgr ();
+    final IInboundTransactionManager aInboundMgr = APJdbcMetaManager.getInboundTransactionMgr ();
+    final IArchivalManager aArchivalMgr = APJdbcMetaManager.getArchivalMgr ();
+    final OffsetDateTime aFutureCutoff = _now ().plusMinutes (1);
+
+    final String sOutboundID = _createOutboundTx ();
+    aOutboundMgr.updateStatus (sOutboundID, EOutboundStatus.REJECTED);
+    assertTrue (aArchivalMgr.archiveOutboundTransaction (sOutboundID, aFutureCutoff, _noMlsHold ()).isSuccess ());
+    assertNull (aOutboundMgr.getByIDIncludingArchive (sOutboundID).getClosedDT ());
+
+    final String sInboundID = _createInboundTx ();
+    aInboundMgr.updateStatusAndRetry (sInboundID, EInboundStatus.PERMANENTLY_FAILED, 3, null, "error");
+    assertTrue (aArchivalMgr.archiveInboundTransaction (sInboundID, false, aFutureCutoff).isSuccess ());
+    assertNull (aInboundMgr.getByID (sInboundID));
   }
 
   @Test
@@ -1992,7 +2459,7 @@ public final class JdbcManagerIntegrationTest
 
     // Archival copies rows with "INSERT INTO ..._archive SELECT * FROM ...", so a column order
     // mismatch between the two tables would surface here
-    assertTrue (aArchivalMgr.archiveInboundTransaction (sTxID, false).isSuccess ());
+    assertTrue (aArchivalMgr.archiveInboundTransaction (sTxID, false, _now ()).isSuccess ());
     assertNull (aTxMgr.getByID (sTxID));
 
     final IInboundTransaction aArchived = aTxMgr.getBySbdhInstanceIDIncludingArchive (sSbdhInstanceID);
@@ -2029,7 +2496,9 @@ public final class JdbcManagerIntegrationTest
                                         null,
                                         "archive-custom-1",
                                         "archive-custom-2",
-                                        "archive-custom-3");
+                                        "archive-custom-3",
+                                        null,
+                                        null);
     assertNotNull (sTxID);
 
     // Active table only: both methods find the transaction
@@ -2041,7 +2510,7 @@ public final class JdbcManagerIntegrationTest
     // Archive the transaction
     aTxMgr.updateStatusCompleted (sTxID, EOutboundStatus.SENT);
     aTxMgr.updateReportingStatus (sTxID, EReportingStatus.REPORTED);
-    assertTrue (aArchivalMgr.archiveOutboundTransaction (sTxID).isSuccess ());
+    assertTrue (aArchivalMgr.archiveOutboundTransaction (sTxID, _now (), _noMlsHold ()).isSuccess ());
 
     // Active-only lookup returns null; including-archive returns the archived row
     assertNull (aTxMgr.getBySbdhInstanceID (sSbdhID));
@@ -2053,6 +2522,114 @@ public final class JdbcManagerIntegrationTest
     assertEquals ("archive-custom-1", aTxArchived.getCustom1 ());
     assertEquals ("archive-custom-2", aTxArchived.getCustom2 ());
     assertEquals ("archive-custom-3", aTxArchived.getCustom3 ());
+  }
+
+  @Test
+  public void testOutboundMlsTypeAndRequestedAS4MessageID ()
+  {
+    final IOutboundTransactionManager aTxMgr = APJdbcMetaManager.getOutboundTransactionMgr ();
+    final IOutboundSendingAttemptManager aAttemptMgr = APJdbcMetaManager.getOutboundSendingAttemptMgr ();
+    final IArchivalManager aArchivalMgr = APJdbcMetaManager.getArchivalMgr ();
+
+    final String sRequestedAS4MessageID = UUID.randomUUID ().toString () + "@backend.example.org";
+    assertFalse (aTxMgr.containsRequestedAS4MessageIDIncludingArchive (sRequestedAS4MessageID));
+    assertFalse (aAttemptMgr.containsAS4MessageIDIncludingArchive (sRequestedAS4MessageID));
+
+    final String sTxID = aTxMgr.newTransactionBuilder ()
+                               .transactionType (ETransactionType.BUSINESS_DOCUMENT)
+                               .senderID ("iso6523-actorid-upis::9915:sender")
+                               .receiverID ("iso6523-actorid-upis::9915:receiver")
+                               .docTypeID ("busdox-docid-qns::urn:test:invoice")
+                               .processID ("cenbii-procid-ubl::urn:test:process")
+                               .sbdhInstanceID (_uniqueID ())
+                               .sourceType (ESourceType.PAYLOAD_ONLY)
+                               .documentPath ("/tmp/test-overrides.sbd")
+                               .documentSize (256L)
+                               .documentHash ("hashOverrides")
+                               .c1CountryCode ("DE")
+                               .creationDT (_now ())
+                               .mlsType (EPeppolMLSType.FAILURE_ONLY)
+                               .requestedAS4MessageID (sRequestedAS4MessageID)
+                               .create ();
+    assertNotNull (sTxID);
+
+    IOutboundTransaction aTx = aTxMgr.getByID (sTxID);
+    assertNotNull (aTx);
+    assertEquals (EPeppolMLSType.FAILURE_ONLY, aTx.getMlsType ());
+    assertEquals (sRequestedAS4MessageID, aTx.getRequestedAS4MessageID ());
+    assertTrue (aTxMgr.containsRequestedAS4MessageIDIncludingArchive (sRequestedAS4MessageID));
+    assertFalse (aAttemptMgr.containsAS4MessageIDIncludingArchive (sRequestedAS4MessageID));
+
+    // The requested AS4 message ID is used for sending
+    assertNotNull (aAttemptMgr.createSuccess (sTxID, sRequestedAS4MessageID, _now (), "receipt-overrides", null));
+    assertTrue (aAttemptMgr.containsAS4MessageIDIncludingArchive (sRequestedAS4MessageID));
+
+    // Archive the transaction - both values and both lookups must survive
+    aTxMgr.updateStatusCompleted (sTxID, EOutboundStatus.SENT);
+    aTxMgr.updateReportingStatus (sTxID, EReportingStatus.REPORTED);
+    assertTrue (aArchivalMgr.archiveOutboundTransaction (sTxID, _now (), _noMlsHold ()).isSuccess ());
+    assertNull (aTxMgr.getByID (sTxID));
+
+    aTx = aTxMgr.getByIDIncludingArchive (sTxID);
+    assertNotNull (aTx);
+    assertEquals (EPeppolMLSType.FAILURE_ONLY, aTx.getMlsType ());
+    assertEquals (sRequestedAS4MessageID, aTx.getRequestedAS4MessageID ());
+    assertTrue (aTxMgr.containsRequestedAS4MessageIDIncludingArchive (sRequestedAS4MessageID));
+    assertTrue (aAttemptMgr.containsAS4MessageIDIncludingArchive (sRequestedAS4MessageID));
+  }
+
+  @Test
+  public void testOutboundWithoutOverrides ()
+  {
+    final IOutboundTransaction aTx = APJdbcMetaManager.getOutboundTransactionMgr ().getByID (_createOutboundTx ());
+    assertNotNull (aTx);
+    // NULL means the configured MLS type and a random AS4 message ID
+    assertNull (aTx.getMlsType ());
+    assertNull (aTx.getRequestedAS4MessageID ());
+  }
+
+  @Test
+  public void testInboundBuilder ()
+  {
+    final IInboundTransactionManager aTxMgr = APJdbcMetaManager.getInboundTransactionMgr ();
+    final String sAS4MessageID = UUID.randomUUID ().toString () + "@sender.example.org";
+    final String sTxID = aTxMgr.newTransactionBuilder ()
+                               .incomingID (_uniqueID ())
+                               .c2SeatID ("PDE000001")
+                               .c3SeatID ("PAT000001")
+                               .signingCertCN ("CN=PDE000001")
+                               .senderID ("iso6523-actorid-upis::9915:sender")
+                               .receiverID ("iso6523-actorid-upis::9915:receiver")
+                               .docTypeID ("busdox-docid-qns::urn:test:invoice")
+                               .processID ("cenbii-procid-ubl::urn:test:process")
+                               .documentPath ("/tmp/test-inbound-builder.sbd")
+                               .documentSize (64L)
+                               .documentHash ("hashInboundBuilder")
+                               .as4MessageID (sAS4MessageID)
+                               .as4Timestamp (_now ())
+                               .sbdhInstanceID (_uniqueID ())
+                               .c1CountryCode ("DE")
+                               .mlsType (EPeppolMLSType.ALWAYS_SEND)
+                               .create ();
+    assertNotNull (sTxID);
+
+    final IInboundTransaction aTx = aTxMgr.getByID (sTxID);
+    assertNotNull (aTx);
+    assertEquals (sAS4MessageID, aTx.getAS4MessageID ());
+    assertEquals (EPeppolMLSType.ALWAYS_SEND, aTx.getMlsType ());
+    assertFalse (aTx.isDuplicateAS4 ());
+    assertFalse (aTx.isDuplicateSBDH ());
+    assertNull (aTx.getMlsTo ());
+  }
+
+  @Test (expected = NullPointerException.class)
+  public void testOutboundBuilderMissingMandatory ()
+  {
+    // No transaction type set
+    APJdbcMetaManager.getOutboundTransactionMgr ()
+                     .newTransactionBuilder ()
+                     .senderID ("iso6523-actorid-upis::9915:sender")
+                     .create ();
   }
 
   @Test
@@ -2101,7 +2678,7 @@ public final class JdbcManagerIntegrationTest
     aAttemptMgr.createSuccess (sTxID);
     aTxMgr.updateStatusCompleted (sTxID, EInboundStatus.FORWARDED);
     aTxMgr.updateReportingStatus (sTxID, EReportingStatus.REPORTED);
-    assertTrue (aArchivalMgr.archiveInboundTransaction (sTxID, false).isSuccess ());
+    assertTrue (aArchivalMgr.archiveInboundTransaction (sTxID, false, _now ()).isSuccess ());
 
     // Active-only lookup returns null; including-archive returns the archived row
     assertNull (aTxMgr.getBySbdhInstanceID (sSbdhID));
@@ -2302,6 +2879,8 @@ public final class JdbcManagerIntegrationTest
                                         null,
                                         null,
                                         null,
+                                        null,
+                                        null,
                                         null);
     assertNotNull (sTxID);
 
@@ -2350,5 +2929,145 @@ public final class JdbcManagerIntegrationTest
     assertEquals ("REPLAY_INBOUND", aItem.getAction ());
     assertEquals ("operator-deepesh@peppol.gov.au", aItem.getPerformedBy ());
     assertEquals ("Triggered replay after endpoint recovery", aItem.getDetails ());
+  }
+
+  @Test
+  public void testClaimLifecycle () throws Exception
+  {
+    final IClaimManager aMgr = APJdbcMetaManager.getClaimMgr ();
+    final String sClaimType = _uniqueID ();
+    final String sClaimKey = "2026-11";
+    final Duration aLease = Duration.ofHours (1);
+
+    final ClaimResult aClaim = aMgr.tryClaim (sClaimType, sClaimKey, aLease, false);
+    assertTrue (aClaim.isSuccess ());
+    assertNotNull (aClaim.getClaimToken ());
+
+    // A second instance must not get an active claim - not even when forced
+    assertTrue (_onOtherConnection ( () -> aMgr.tryClaim (sClaimType, sClaimKey, aLease, false)).isInProgress ());
+    assertTrue (_onOtherConnection ( () -> aMgr.tryClaim (sClaimType, sClaimKey, aLease, true)).isInProgress ());
+
+    // Another key of the same type is independent
+    assertTrue (aMgr.tryClaim (sClaimType, "2026-12", aLease, false).isSuccess ());
+
+    assertTrue (aMgr.markDone (sClaimType, sClaimKey, aClaim.getClaimToken ()).isSuccess ());
+    // Finishing twice does not work
+    assertFalse (aMgr.markDone (sClaimType, sClaimKey, aClaim.getClaimToken ()).isSuccess ());
+
+    assertTrue (aMgr.tryClaim (sClaimType, sClaimKey, aLease, false).isAlreadyDone ());
+
+    // Forced claim of a done item
+    final ClaimResult aForcedClaim = aMgr.tryClaim (sClaimType, sClaimKey, aLease, true);
+    assertTrue (aForcedClaim.isSuccess ());
+    assertFalse (aForcedClaim.getClaimToken ().equals (aClaim.getClaimToken ()));
+    assertTrue (aMgr.tryClaim (sClaimType, sClaimKey, aLease, false).isInProgress ());
+    // The old token must not finish the new claim
+    assertFalse (aMgr.markFailed (sClaimType, sClaimKey, aClaim.getClaimToken ()).isSuccess ());
+    assertTrue (aMgr.markDone (sClaimType, sClaimKey, aForcedClaim.getClaimToken ()).isSuccess ());
+  }
+
+  @Test
+  public void testClaimFailedIsClaimedAgain ()
+  {
+    final IClaimManager aMgr = APJdbcMetaManager.getClaimMgr ();
+    final String sClaimType = _uniqueID ();
+    final String sClaimKey = "2026-11";
+    final Duration aLease = Duration.ofHours (1);
+
+    final ClaimResult aClaim = aMgr.tryClaim (sClaimType, sClaimKey, aLease, false);
+    assertTrue (aClaim.isSuccess ());
+    assertTrue (aMgr.markFailed (sClaimType, sClaimKey, aClaim.getClaimToken ()).isSuccess ());
+
+    final ClaimResult aSecondClaim = aMgr.tryClaim (sClaimType, sClaimKey, aLease, false);
+    assertTrue (aSecondClaim.isSuccess ());
+    assertTrue (aMgr.markDone (sClaimType, sClaimKey, aSecondClaim.getClaimToken ()).isSuccess ());
+    assertTrue (aMgr.tryClaim (sClaimType, sClaimKey, aLease, false).isAlreadyDone ());
+  }
+
+  @Test
+  public void testClaimExpiredLeaseIsTakenOver () throws Exception
+  {
+    final IClaimManager aMgr = APJdbcMetaManager.getClaimMgr ();
+    final String sClaimType = _uniqueID ();
+    final String sClaimKey = "2026-11";
+
+    // Like an instance that stopped during the run
+    final ClaimResult aClaim = aMgr.tryClaim (sClaimType, sClaimKey, Duration.ofMillis (1), false);
+    assertTrue (aClaim.isSuccess ());
+    Thread.sleep (50);
+
+    final ClaimResult aTakeOver = _onOtherConnection ( () -> aMgr.tryClaim (sClaimType,
+                                                                               sClaimKey,
+                                                                               Duration.ofHours (1),
+                                                                               false));
+    assertTrue (aTakeOver.isSuccess ());
+
+    // The first run must not finish the claim it lost
+    assertFalse (aMgr.markDone (sClaimType, sClaimKey, aClaim.getClaimToken ()).isSuccess ());
+    assertTrue (aMgr.markDone (sClaimType, sClaimKey, aTakeOver.getClaimToken ()).isSuccess ());
+  }
+
+  @Test
+  public void testClaimOnlyOneOfConcurrentRunsWins () throws Exception
+  {
+    final IClaimManager aMgr = APJdbcMetaManager.getClaimMgr ();
+    final String sClaimType = _uniqueID ();
+    final String sClaimKey = "2026-11";
+    final int nRuns = 8;
+
+    // Like all instances firing the same scheduled job, or receiving the same document, at the same time
+    final ExecutorService aES = Executors.newFixedThreadPool (nRuns);
+    try
+    {
+      final CountDownLatch aStart = new CountDownLatch (1);
+      final ICommonsList <Future <ClaimResult>> aFutures = new CommonsArrayList <> ();
+      for (int i = 0; i < nRuns; ++i)
+        aFutures.add (aES.submit ( () -> {
+          aStart.await ();
+          return aMgr.tryClaim (sClaimType, sClaimKey, Duration.ofHours (1), false);
+        }));
+      aStart.countDown ();
+
+      int nWon = 0;
+      for (final Future <ClaimResult> aFuture : aFutures)
+      {
+        final ClaimResult aResult = aFuture.get (30, TimeUnit.SECONDS);
+        if (aResult.isSuccess ())
+          nWon++;
+        else
+          assertTrue (aResult.toString (), aResult.isInProgress ());
+      }
+      assertEquals (1, nWon);
+    }
+    finally
+    {
+      aES.shutdownNow ();
+    }
+  }
+
+  @Test
+  public void testClaimDeleteAllClaimedBefore ()
+  {
+    final IClaimManager aMgr = APJdbcMetaManager.getClaimMgr ();
+    final String sClaimType = _uniqueID ();
+    final String sOtherClaimType = _uniqueID ();
+    final Duration aLease = Duration.ofHours (1);
+
+    // Claims in every status are deleted
+    final ClaimResult aDone = aMgr.tryClaim (sClaimType, "sbdh-1", aLease, false);
+    assertTrue (aMgr.markDone (sClaimType, "sbdh-1", aDone.getClaimToken ()).isSuccess ());
+    final ClaimResult aFailed = aMgr.tryClaim (sClaimType, "sbdh-2", aLease, false);
+    assertTrue (aMgr.markFailed (sClaimType, "sbdh-2", aFailed.getClaimToken ()).isSuccess ());
+    assertTrue (aMgr.tryClaim (sClaimType, "sbdh-3", aLease, false).isSuccess ());
+    assertTrue (aMgr.tryClaim (sOtherClaimType, "sbdh-1", aLease, false).isSuccess ());
+
+    // Nothing was claimed before that date time
+    assertEquals (0, aMgr.deleteAllClaimedBefore (sClaimType, _now ().minusHours (1)));
+
+    assertEquals (3, aMgr.deleteAllClaimedBefore (sClaimType, _now ().plusMinutes (1)));
+    // The deleted item can be claimed again
+    assertTrue (aMgr.tryClaim (sClaimType, "sbdh-1", aLease, false).isSuccess ());
+    // Claims of other types are untouched
+    assertTrue (aMgr.tryClaim (sOtherClaimType, "sbdh-1", aLease, false).isInProgress ());
   }
 }

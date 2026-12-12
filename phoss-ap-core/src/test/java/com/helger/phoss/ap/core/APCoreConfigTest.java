@@ -123,6 +123,40 @@ public final class APCoreConfigTest
   }
 
   @Test
+  public void testMlsReceptionTimeout ()
+  {
+    final IConfigWithFallback aOldConfig = APConfigProvider.getConfig ();
+    final String sOldValue = System.getProperty (APConfigurationProperties.MLS_RECEPTION_TIMEOUT);
+
+    try
+    {
+      // Default
+      System.clearProperty (APConfigurationProperties.MLS_RECEPTION_TIMEOUT);
+      APConfigProvider.setConfig (new ConfigWithFallback (ConfigFactory.createDefaultValueProvider ()));
+      assertEquals (Duration.ofMinutes (25), APCoreConfig.getMlsReceptionTimeout ());
+
+      System.setProperty (APConfigurationProperties.MLS_RECEPTION_TIMEOUT, "1h");
+      APConfigProvider.setConfig (new ConfigWithFallback (ConfigFactory.createDefaultValueProvider ()));
+      assertEquals (Duration.ofHours (1), APCoreConfig.getMlsReceptionTimeout ());
+
+      // Disabled
+      System.setProperty (APConfigurationProperties.MLS_RECEPTION_TIMEOUT, "0s");
+      APConfigProvider.setConfig (new ConfigWithFallback (ConfigFactory.createDefaultValueProvider ()));
+      assertEquals (Duration.ZERO, APCoreConfig.getMlsReceptionTimeout ());
+
+      // Negative falls back to the default
+      System.setProperty (APConfigurationProperties.MLS_RECEPTION_TIMEOUT, "-5m");
+      APConfigProvider.setConfig (new ConfigWithFallback (ConfigFactory.createDefaultValueProvider ()));
+      assertEquals (APConfigurationProperties.MLS_RECEPTION_TIMEOUT_DEFAULT, APCoreConfig.getMlsReceptionTimeout ());
+    }
+    finally
+    {
+      _restore (APConfigurationProperties.MLS_RECEPTION_TIMEOUT, sOldValue);
+      APConfigProvider.setConfig (aOldConfig);
+    }
+  }
+
+  @Test
   public void testCircuitBreakerDeferMaxDuration ()
   {
     final IConfigWithFallback aOldConfig = APConfigProvider.getConfig ();
@@ -153,6 +187,95 @@ public final class APCoreConfigTest
         System.clearProperty (APConfigurationProperties.CIRCUIT_BREAKER_DEFER_MAX_DURATION);
       else
         System.setProperty (APConfigurationProperties.CIRCUIT_BREAKER_DEFER_MAX_DURATION, sOldValue);
+
+      APConfigProvider.setConfig (aOldConfig);
+    }
+  }
+
+  @Test
+  public void testMlsSendingRetryMaxDuration ()
+  {
+    final IConfigWithFallback aOldConfig = APConfigProvider.getConfig ();
+    final String sOldValue = System.getProperty (APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION);
+
+    try
+    {
+      // Nothing configured
+      System.clearProperty (APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION);
+      APConfigProvider.setConfig (new ConfigWithFallback (ConfigFactory.createDefaultValueProvider ()));
+      assertEquals (APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION_DEFAULT,
+                    APCoreConfig.getMlsSendingRetryMaxDuration ());
+
+      // A valid duration
+      System.setProperty (APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION, "2d");
+      APConfigProvider.setConfig (new ConfigWithFallback (ConfigFactory.createDefaultValueProvider ()));
+      assertEquals (Duration.ofDays (2), APCoreConfig.getMlsSendingRetryMaxDuration ());
+
+      // An invalid duration falls back to the default
+      System.setProperty (APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION, "not a duration");
+      APConfigProvider.setConfig (new ConfigWithFallback (ConfigFactory.createDefaultValueProvider ()));
+      assertEquals (APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION_DEFAULT,
+                    APCoreConfig.getMlsSendingRetryMaxDuration ());
+
+      // A non-positive duration would disable the MLS specific retry
+      System.setProperty (APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION, "0s");
+      APConfigProvider.setConfig (new ConfigWithFallback (ConfigFactory.createDefaultValueProvider ()));
+      assertEquals (APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION_DEFAULT,
+                    APCoreConfig.getMlsSendingRetryMaxDuration ());
+    }
+    finally
+    {
+      if (sOldValue == null)
+        System.clearProperty (APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION);
+      else
+        System.setProperty (APConfigurationProperties.MLS_SENDING_RETRY_MAX_DURATION, sOldValue);
+
+      APConfigProvider.setConfig (aOldConfig);
+    }
+  }
+
+  @Test
+  public void testPeppolReportingClaimLease ()
+  {
+    final IConfigWithFallback aOldConfig = APConfigProvider.getConfig ();
+    final String sOldValue = System.getProperty (APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE);
+
+    try
+    {
+      // Nothing configured
+      System.clearProperty (APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE);
+      APConfigProvider.setConfig (new ConfigWithFallback (ConfigFactory.createDefaultValueProvider ()));
+      assertEquals (APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE_DEFAULT,
+                    APCoreConfig.getPeppolReportingClaimLease ());
+
+      // A valid duration
+      System.setProperty (APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE, "2h");
+      APConfigProvider.setConfig (new ConfigWithFallback (ConfigFactory.createDefaultValueProvider ()));
+      assertEquals (Duration.ofHours (2), APCoreConfig.getPeppolReportingClaimLease ());
+
+      // Exactly the minimum
+      System.setProperty (APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE, "10m");
+      APConfigProvider.setConfig (new ConfigWithFallback (ConfigFactory.createDefaultValueProvider ()));
+      assertEquals (Duration.ofMinutes (10), APCoreConfig.getPeppolReportingClaimLease ());
+
+      // Below the minimum is raised to the minimum
+      System.setProperty (APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE, "1m");
+      APConfigProvider.setConfig (new ConfigWithFallback (ConfigFactory.createDefaultValueProvider ()));
+      assertEquals (APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE_MIN,
+                    APCoreConfig.getPeppolReportingClaimLease ());
+
+      // An invalid duration falls back to the default
+      System.setProperty (APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE, "not a duration");
+      APConfigProvider.setConfig (new ConfigWithFallback (ConfigFactory.createDefaultValueProvider ()));
+      assertEquals (APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE_DEFAULT,
+                    APCoreConfig.getPeppolReportingClaimLease ());
+    }
+    finally
+    {
+      if (sOldValue == null)
+        System.clearProperty (APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE);
+      else
+        System.setProperty (APConfigurationProperties.PEPPOL_REPORTING_CLAIM_LEASE, sOldValue);
 
       APConfigProvider.setConfig (aOldConfig);
     }

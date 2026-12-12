@@ -37,7 +37,6 @@ import com.helger.base.state.EContinue;
 import com.helger.base.state.ESuccess;
 import com.helger.base.string.StringHelper;
 import com.helger.base.wrapper.Wrapper;
-import com.helger.cache.regex.RegExHelper;
 import com.helger.collection.commons.CommonsArrayList;
 import com.helger.collection.commons.ICommonsList;
 import com.helger.diagnostics.error.IError;
@@ -59,6 +58,7 @@ import com.helger.peppolid.factory.IIdentifierFactory;
 import com.helger.peppolid.peppol.PeppolIdentifierHelper;
 import com.helger.peppolid.peppol.spis.SPIDHelper;
 import com.helger.phoss.ap.api.CPhossAP;
+import com.helger.phoss.ap.api.IClaimManager;
 import com.helger.phoss.ap.api.IInboundForwardingAttemptManager;
 import com.helger.phoss.ap.api.IInboundTransactionManager;
 import com.helger.phoss.ap.api.IOutboundTransactionManager;
@@ -74,6 +74,7 @@ import com.helger.phoss.ap.api.config.APConfigurationProperties;
 import com.helger.phoss.ap.api.datetime.IAPTimestampManager;
 import com.helger.phoss.ap.api.mgr.IDocumentForwarder;
 import com.helger.phoss.ap.api.mgr.IDocumentPayloadManager;
+import com.helger.phoss.ap.api.model.ClaimResult;
 import com.helger.phoss.ap.api.model.ForwardableDocument;
 import com.helger.phoss.ap.api.model.ForwardingResult;
 import com.helger.phoss.ap.api.model.IInboundTransaction;
@@ -126,6 +127,20 @@ public final class InboundOrchestrator
    * @since 0.12.0
    */
   public static final String ERROR_DETAILS_VERIFICATION_REJECTED = "VERIFICATION_REJECTED";
+  /**
+   * The claim type used for the duplicate detection on the SBDH Instance Identifier level. The
+   * claim key is the SBDH Instance Identifier of the received document.
+   *
+   * @since 0.15.0
+   */
+  public static final String CLAIM_TYPE_INBOUND_SBDH = "inbound-sbdh";
+
+  /**
+   * The lease of an SBDH claim. It must be longer than the time between the receipt of a document
+   * and the creation of its inbound transaction (including the storage of the payload). After that
+   * time, a duplicate may take over the claim of an instance that stopped while receiving.
+   */
+  private static final Duration SBDH_CLAIM_LEASE = Duration.ofMinutes (10);
 
   private static final String EXPECTED_MLS_PREFIX = SPIDHelper.SPIS_PARTICIPANT_ID_SCHEME + ":";
 
@@ -133,6 +148,33 @@ public final class InboundOrchestrator
 
   private InboundOrchestrator ()
   {}
+
+  /**
+   * Get the SPID Main ID of the provided participant identifier, if it is a syntactically valid
+   * SPIS participant identifier (scheme <code>iso6523-actorid-upis</code>, value
+   * <code>0242:&lt;SPID&gt;</code>).
+   *
+   * @param sScheme
+   *        The participant identifier scheme. May be <code>null</code>.
+   * @param sValue
+   *        The participant identifier value. May be <code>null</code>.
+   * @return The 6-digit SPID Main ID or <code>null</code> if the participant identifier is not a
+   *         valid SPIS participant identifier.
+   */
+  @Nullable
+  private static String _getSpisMainID (@Nullable final String sScheme, @Nullable final String sValue)
+  {
+    // Scheme must be the ISO6523 actor id upis scheme
+    if (!PeppolIdentifierHelper.PARTICIPANT_SCHEME_ISO6523_ACTORID_UPIS.equals (sScheme))
+      return null;
+
+    // Value must be syntactically valid as an SPIS participant identifier
+    if (sValue == null || sValue.length () <= EXPECTED_MLS_PREFIX.length () || !sValue.startsWith (EXPECTED_MLS_PREFIX))
+      return null;
+
+    // Returns null if the SPID is syntactically invalid
+    return SPIDHelper.getMainID (sValue.substring (EXPECTED_MLS_PREFIX.length ()));
+  }
 
   /**
    * Determine the valid <code>MLS_TO</code> participant identifier (URI encoded) from the provided
@@ -156,26 +198,46 @@ public final class InboundOrchestrator
                                @Nullable final String sValue,
                                @Nullable final String sC2SeatID)
   {
-    // Scheme must be the ISO6523 actor id upis scheme
-    if (!PeppolIdentifierHelper.PARTICIPANT_SCHEME_ISO6523_ACTORID_UPIS.equals (sScheme))
-      return null;
-
-    // Value must be syntactically valid as an SPIS participant identifier
-    if (sValue == null || sValue.length () <= EXPECTED_MLS_PREFIX.length () || !sValue.startsWith (EXPECTED_MLS_PREFIX))
-      return null;
-
-    final String sSpidValue = sValue.substring (EXPECTED_MLS_PREFIX.length ());
-    // Value must be syntactically valid as an SPIS participant identifier
-    if (!RegExHelper.stringMatchesPattern (SPIDHelper.REGEX_COMPLETE, sSpidValue))
+    // Value must be a syntactically valid SPIS participant identifier
+    final String sMlsToMainID = _getSpisMainID (sScheme, sValue);
+    if (sMlsToMainID == null)
       return null;
 
     // MLS SPOG section 5.1: the MLS_TO Main ID must correlate to the sending C2's SPID Main ID
-    final String sMlsToMainID = SPIDHelper.getMainID (sSpidValue);
     final String sC2MainID = SPIDHelper.getMainIDFromSeatID (sC2SeatID);
     if (!sMlsToMainID.equalsIgnoreCase (sC2MainID))
       return null;
 
     return CIdentifier.getURIEncoded (sScheme, sValue);
+  }
+
+  /**
+   * Check if the SBDH sender of a received MLS is valid. The sender of an MLS is always the SPID of
+   * the sending Service Provider, so it must be a syntactically valid SPIS participant identifier
+   * and its Main ID must match the SPID Main ID derived from the Seat ID in the subject CN of the
+   * sending AP certificate. Using the SPID of a different Service Provider is not allowed.
+   *
+   * @param sScheme
+   *        The SBDH sender scheme. May be <code>null</code>.
+   * @param sValue
+   *        The SBDH sender value. May be <code>null</code>.
+   * @param sSenderSeatID
+   *        The Seat ID of the sending AP (from the Peppol AP certificate CN). May be
+   *        <code>null</code>.
+   * @return <code>true</code> if the MLS sender is valid, <code>false</code> if it is absent,
+   *         syntactically invalid, or its Main ID does not match the one of the sending AP.
+   */
+  @VisibleForTesting
+  static boolean isValidMlsSender (@Nullable final String sScheme,
+                                   @Nullable final String sValue,
+                                   @Nullable final String sSenderSeatID)
+  {
+    final String sMlsSenderMainID = _getSpisMainID (sScheme, sValue);
+    if (sMlsSenderMainID == null)
+      return false;
+
+    final String sSenderMainID = SPIDHelper.getMainIDFromSeatID (sSenderSeatID);
+    return sMlsSenderMainID.equals (sSenderMainID);
   }
 
   private static void _notifyInboundDuplicateRejected (@NonNull final String sSenderID,
@@ -430,11 +492,10 @@ public final class InboundOrchestrator
     if (!CPhossAP.isMLR (aInboundTx.getDocTypeID (), aInboundTx.getProcessID ()) &&
         !CPhossAP.isMLS (aInboundTx.getDocTypeID (), aInboundTx.getProcessID ()))
     {
-      // Send asynchronously
-      PhotonWorkerPool.getInstance ().run ("send-mls", () -> {
-        // Send negative MLS (RE) back to C2 with the verifier's detailed outcome
-        MlsHandler.triggerSendingInboundResultMls (aInboundTx, aMlsOutcome);
-      });
+      // Send negative MLS (RE) back to C2 with the verifier's detailed outcome. It is created right
+      // away and only sent asynchronously, so that the retry scheduler sends it if this instance
+      // stops before sending it
+      MlsHandler.sendCreatedMlsAsync (MlsHandler.createInboundResultMls (aInboundTx, aMlsOutcome));
     }
 
     // The outcome is handed out even if no MLS was sent - it describes the verdict and not the
@@ -1101,18 +1162,40 @@ public final class InboundOrchestrator
       if (!CPhossAP.isMLR (aInboundTx.getDocTypeID (), aInboundTx.getProcessID ()) &&
           !CPhossAP.isMLS (aInboundTx.getDocTypeID (), aInboundTx.getProcessID ()))
       {
-        // Send asynchronously
-        PhotonWorkerPool.getInstance ().run ("send-mls", () -> {
-          // Deliberately "acknowledging" (AB) and not a rejection with the status reason code "FD".
-          // The PNP reserves "FD" for a permanent inability to deliver, and we still assume that
-          // this problem is resolvable later - so phoss AP never sends "FD"
-          MlsHandler.triggerSendingInboundResultMls (aInboundTx,
-                                                     MlsOutcome.acknowledging ("Forwarding to C4 failed for now"));
-        });
+        // Deliberately "acknowledging" (AB) and not a rejection with the status reason code "FD".
+        // The PNP reserves "FD" for a permanent inability to deliver, and we still assume that
+        // this problem is resolvable later - so phoss AP never sends "FD". It is created right away
+        // and only sent asynchronously, so that the retry scheduler sends it if this instance stops
+        // before sending it
+        final MlsOutcome aOutcome = MlsOutcome.acknowledging ("Forwarding to C4 failed for now");
+        MlsHandler.sendCreatedMlsAsync (MlsHandler.createInboundResultMls (aInboundTx, aOutcome));
       }
 
     for (final var aHandler : APCoreMetaManager.getAllNotificationHandlers ())
       aHandler.onInboundPermanentForwardingFailure (aInboundTx.getID (), aInboundTx.getSbdhInstanceID (), sReason);
+  }
+
+  /**
+   * Finish the SBDH claim of a received document.
+   *
+   * @param sSbdhInstanceID
+   *        The SBDH Instance Identifier of the received document. May not be <code>null</code>.
+   * @param sClaimToken
+   *        The token of the won claim. May not be <code>null</code>.
+   * @param bStored
+   *        <code>true</code> if the inbound transaction was created, so that the SBDH Instance
+   *        Identifier is known from now on. <code>false</code> if the document was not stored, so
+   *        that a resending of it is not considered a duplicate.
+   */
+  private static void _finishSbdhClaim (@NonNull final String sSbdhInstanceID,
+                                        @NonNull final String sClaimToken,
+                                        final boolean bStored)
+  {
+    final IClaimManager aClaimMgr = APJdbcMetaManager.getClaimMgr ();
+    if (bStored)
+      aClaimMgr.markDone (CLAIM_TYPE_INBOUND_SBDH, sSbdhInstanceID, sClaimToken);
+    else
+      aClaimMgr.markFailed (CLAIM_TYPE_INBOUND_SBDH, sSbdhInstanceID, sClaimToken);
   }
 
   /**
@@ -1156,6 +1239,8 @@ public final class InboundOrchestrator
     try (final ITelemetrySpan aSpan = Telemetry.startSpan (CPhossAPOtel.SPAN_INBOUND_RECEIVE,
                                                            ETelemetrySpanKind.CONSUMER))
     {
+      // The token of the won SBDH claim, as long as it is not finished
+      String sSbdhClaimToken = null;
       try
       {
         final IAPTimestampManager aTimestampMgr = APBasicMetaManager.getTimestampMgr ();
@@ -1230,7 +1315,28 @@ public final class InboundOrchestrator
             LOGGER.error (sLogPrefix + sMsg);
           }
 
-          if (aInboundMgr.containsBySbdhInstanceID (sSbdhInstanceID))
+          // The claim is atomic, so that a duplicate is detected even if it is received concurrently,
+          // e.g. by another instance. A failed or interrupted receipt of the same SBDH Instance
+          // Identifier is not a duplicate - its claim can be won again
+          final ClaimResult aSbdhClaim = APJdbcMetaManager.getClaimMgr ()
+                                                          .tryClaim (CLAIM_TYPE_INBOUND_SBDH,
+                                                                     sSbdhInstanceID,
+                                                                     SBDH_CLAIM_LEASE,
+                                                                     false);
+          if (aSbdhClaim.isSuccess ())
+            sSbdhClaimToken = aSbdhClaim.getClaimToken ();
+          else
+            if (aSbdhClaim.isError ())
+              LOGGER.error (sLogPrefix +
+                            "Failed to claim the SBDH instance '" +
+                            sSbdhInstanceID +
+                            "' - only checking the existing inbound transactions for duplicates");
+
+          // The existing transactions are still checked, for the documents that were received before
+          // the claims existed and after the claims were deleted
+          if (aSbdhClaim.isAlreadyDone () ||
+              aSbdhClaim.isInProgress () ||
+              aInboundMgr.containsBySbdhInstanceID (sSbdhInstanceID))
           {
             bIsDuplicateSBDH = true;
             aDupSpan.setAttribute (CPhossAPOtel.ATTR_IS_DUPLICATE_SBDH, true);
@@ -1255,6 +1361,20 @@ public final class InboundOrchestrator
             final String sMsg = "Found duplicate SBDH instance '" + sSbdhInstanceID + "' - processing it anyway";
             LOGGER.error (sLogPrefix + sMsg);
           }
+        }
+
+        // MLS sender check - the MLS must be sent with the SPID of the sending Service Provider
+        if (CPhossAP.isMLS (aDocTypeID, aProcessID) &&
+            !isValidMlsSender (aPeppolSBD.getSenderScheme (), aPeppolSBD.getSenderValue (), sC2ID))
+        {
+          final String sMsg = "The MLS sender '" +
+                              sSenderID +
+                              "' is not a valid SPIS participant identifier with the SPID Main ID of the sending AP certificate '" +
+                              sC2ID +
+                              "'";
+          LOGGER.error (sLogPrefix + sMsg);
+          aProcessingErrors.add (sMsg);
+          return aProcessingErrors;
         }
 
         // Receiver check
@@ -1323,28 +1443,38 @@ public final class InboundOrchestrator
                                                                    aSBDBytes);
 
         // Store in DB
-        final String sTxID = aInboundMgr.create (sIncomingID,
-                                                 sC2ID,
-                                                 sC3ID,
-                                                 sSigningCertCN,
-                                                 sSenderID,
-                                                 sReceiverID,
-                                                 sDocTypeID,
-                                                 sProcessID,
-                                                 sDocumentPath,
-                                                 aSBDBytes.length,
-                                                 sSbdhHash,
-                                                 sAS4MessageID,
-                                                 aAS4Timestamp,
-                                                 sSbdhInstanceID,
-                                                 sC1CountryCode,
-                                                 bIsDuplicateAS4,
-                                                 bIsDuplicateSBDH,
-                                                 sValidMlsTo,
-                                                 eMlsType);
+        final String sTxID = aInboundMgr.newTransactionBuilder ()
+                                        .incomingID (sIncomingID)
+                                        .c2SeatID (sC2ID)
+                                        .c3SeatID (sC3ID)
+                                        .signingCertCN (sSigningCertCN)
+                                        .senderID (sSenderID)
+                                        .receiverID (sReceiverID)
+                                        .docTypeID (sDocTypeID)
+                                        .processID (sProcessID)
+                                        .documentPath (sDocumentPath)
+                                        .documentSize (aSBDBytes.length)
+                                        .documentHash (sSbdhHash)
+                                        .as4MessageID (sAS4MessageID)
+                                        .as4Timestamp (aAS4Timestamp)
+                                        .sbdhInstanceID (sSbdhInstanceID)
+                                        .c1CountryCode (sC1CountryCode)
+                                        .duplicateAS4 (bIsDuplicateAS4)
+                                        .duplicateSBDH (bIsDuplicateSBDH)
+                                        .mlsTo (sValidMlsTo)
+                                        .mlsType (eMlsType)
+                                        .create ();
         final IInboundTransaction aInboundTx = aInboundMgr.getByID (sTxID);
         if (aInboundTx == null)
           throw new IllegalStateException ("Failed to store incoming transaction");
+
+        if (sSbdhClaimToken != null)
+        {
+          // The document is persisted - from now on, its SBDH Instance Identifier is known. This is
+          // done before the forwarding, so that the lease cannot expire during a long forwarding
+          _finishSbdhClaim (sSbdhInstanceID, sSbdhClaimToken, true);
+          sSbdhClaimToken = null;
+        }
 
         // Call callbacks
         for (final var aHandler : APCoreMetaManager.getAllLifecycleHandlers ())
@@ -1413,6 +1543,13 @@ public final class InboundOrchestrator
       {
         aSpan.recordException (ex).setStatusError (ex.getMessage ());
         throw ex;
+      }
+      finally
+      {
+        // The document was not stored (rejected or failed), so the same SBDH Instance Identifier
+        // must not be considered a duplicate when it is received again
+        if (sSbdhClaimToken != null)
+          _finishSbdhClaim (aPeppolSBD.getInstanceIdentifier (), sSbdhClaimToken, false);
       }
     }
   }

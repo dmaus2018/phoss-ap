@@ -18,6 +18,7 @@ package com.helger.phoss.ap.api.dto;
 
 import org.jspecify.annotations.NonNull;
 
+import com.helger.base.string.StringHelper;
 import com.helger.json.IJsonObject;
 import com.helger.json.JsonObject;
 import com.helger.phoss.ap.api.model.IInboundTransaction;
@@ -62,6 +63,13 @@ public class InboundTransactionResponse
   @Schema (description = "Peppol Seat ID of the receiving AP (C3). Since v0.10.2.")
   private String c3SeatID;
 
+  @Schema (description = "Subject name of the signing certificate of the sending AP (C2) as RFC 2253 distinguished name, " +
+                         "e.g. to identify the sending service provider by the organisation (O) and country (C). " +
+                         "The certificate was issued by the Peppol AP CA. Since v0.15.0.",
+           example = "CN=POP000001,OU=PEPPOL TEST AP,O=ACME Ltd,C=AT",
+           nullable = true)
+  private String c2SubjectName;
+
   @Schema (description = "Current transaction status",
            allowableValues = { "received",
                                "rejected",
@@ -85,7 +93,7 @@ public class InboundTransactionResponse
   @Schema (description = "When the message was received (ISO-8601, UTC)", example = "2026-03-27T14:30:00Z")
   private String receivedDT;
 
-  @Schema (description = "When the transaction was successfully completed; null if not yet completed",
+  @Schema (description = "When the transaction reached a final status - successfully, or since 0.15.0 also by failing; null if not yet completed",
            example = "2026-03-27T14:30:05Z",
            nullable = true)
   private String completedDT;
@@ -117,6 +125,12 @@ public class InboundTransactionResponse
            nullable = true)
   private String mlsResponseCode;
 
+  @Schema (description = "Internal ID of the outbound MLS transaction that answers this document; null if no MLS was " +
+                         "created (yet), or for an MLS that was recorded but not sent. Use " +
+                         "GET /api/outbound/status-by-id/{transactionID} to follow it. Since 0.15.0.",
+           nullable = true)
+  private String mlsOutboundTransactionID;
+
   @Schema (description = "Verdict of the inbound document verification; null if no verification was performed (yet). " +
                          "Independent of the status, so it also survives a forwarding. Since v0.12.0.",
            allowableValues = { "passed", "rejected", "unverified" },
@@ -127,6 +141,16 @@ public class InboundTransactionResponse
                          "null if the verifier provided none. On a passed verification these are warnings. Since v0.12.0.",
            nullable = true)
   private String verificationDetails;
+
+  @Schema (description = "When an operator closed this failed transaction (status rejected or permanently_failed) as handled; " +
+                         "null if it was not closed. A closed transaction is archived with the next archival run. Since 0.15.0.",
+           example = "2026-03-28T09:15:00Z",
+           nullable = true)
+  private String closedDT;
+
+  @Schema (description = "The optional note that was provided when the transaction was closed; null if none. Since 0.15.0.",
+           nullable = true)
+  private String closedNote;
 
   /**
    * Default constructor for JSON deserialization.
@@ -154,6 +178,8 @@ public class InboundTransactionResponse
     ret.sbdhInstanceID = aTx.getSbdhInstanceID ();
     ret.c2SeatID = aTx.getC2SeatID ();
     ret.c3SeatID = aTx.getC3SeatID ();
+    // An empty value means that no signing certificate was available
+    ret.c2SubjectName = StringHelper.getNotEmpty (aTx.getSigningCertCN (), (String) null);
     ret.status = aTx.getStatus ().getID ();
     ret.attemptCount = aTx.getAttemptCount ();
     ret.receivedDT = aTx.getReceivedDT () != null ? aTx.getReceivedDT ().toString () : null;
@@ -165,8 +191,11 @@ public class InboundTransactionResponse
     ret.isDuplicateAS4 = aTx.isDuplicateAS4 ();
     ret.isDuplicateSBDH = aTx.isDuplicateSBDH ();
     ret.mlsResponseCode = aTx.getMlsResponseCode () != null ? aTx.getMlsResponseCode ().getID () : null;
+    ret.mlsOutboundTransactionID = aTx.getMlsOutboundTransactionID ();
     ret.verificationResult = aTx.getVerificationResult () != null ? aTx.getVerificationResult ().getID () : null;
     ret.verificationDetails = aTx.getVerificationDetails ();
+    ret.closedDT = aTx.getClosedDT () != null ? aTx.getClosedDT ().toString () : null;
+    ret.closedNote = aTx.getClosedNote ();
     return ret;
   }
 
@@ -311,6 +340,26 @@ public class InboundTransactionResponse
   public void setC3SeatID (final String s)
   {
     c3SeatID = s;
+  }
+
+  /**
+   * @return the subject name of the signing certificate of the sending AP (C2) as RFC 2253
+   *         distinguished name. May be <code>null</code>.
+   * @since v0.15.0
+   */
+  public String getC2SubjectName ()
+  {
+    return c2SubjectName;
+  }
+
+  /**
+   * @param s
+   *        The C2 subject name to set.
+   * @since v0.15.0
+   */
+  public void setC2SubjectName (final String s)
+  {
+    c2SubjectName = s;
   }
 
   /** @return the transaction status */
@@ -483,6 +532,26 @@ public class InboundTransactionResponse
   }
 
   /**
+   * @return the internal ID of the outbound MLS transaction that answers this document, or
+   *         <code>null</code> if no MLS transaction was created
+   * @since 0.15.0
+   */
+  public String getMlsOutboundTransactionID ()
+  {
+    return mlsOutboundTransactionID;
+  }
+
+  /**
+   * @param s
+   *        The internal ID of the outbound MLS transaction to set.
+   * @since 0.15.0
+   */
+  public void setMlsOutboundTransactionID (final String s)
+  {
+    mlsOutboundTransactionID = s;
+  }
+
+  /**
    * @return the verification verdict, or <code>null</code> if no verification was performed
    * @since v0.12.0
    */
@@ -552,6 +621,45 @@ public class InboundTransactionResponse
   }
 
   /**
+   * @return the date-time when the failed transaction was closed as a string, or <code>null</code>
+   *         if it was not closed
+   * @since 0.15.0
+   */
+  public String getClosedDT ()
+  {
+    return closedDT;
+  }
+
+  /**
+   * @param s
+   *        The closing date-time to set.
+   * @since 0.15.0
+   */
+  public void setClosedDT (final String s)
+  {
+    closedDT = s;
+  }
+
+  /**
+   * @return the note provided when the transaction was closed, or <code>null</code> if none
+   * @since 0.15.0
+   */
+  public String getClosedNote ()
+  {
+    return closedNote;
+  }
+
+  /**
+   * @param s
+   *        The closing note to set.
+   * @since 0.15.0
+   */
+  public void setClosedNote (final String s)
+  {
+    closedNote = s;
+  }
+
+  /**
    * @return This response as a ph-json {@link IJsonObject}. Never <code>null</code>.
    * @since v0.12.0 - was previously called <code>getAsJson</code>
    */
@@ -578,6 +686,8 @@ public class InboundTransactionResponse
       ret.add ("c2SeatID", c2SeatID);
     if (c3SeatID != null)
       ret.add ("c3SeatID", c3SeatID);
+    if (c2SubjectName != null)
+      ret.add ("c2SubjectName", c2SubjectName);
     if (status != null)
       ret.add ("status", status);
     ret.add ("attemptCount", attemptCount);
@@ -597,10 +707,16 @@ public class InboundTransactionResponse
     ret.add ("isDuplicateSBDH", isDuplicateSBDH);
     if (mlsResponseCode != null)
       ret.add ("mlsResponseCode", mlsResponseCode);
+    if (mlsOutboundTransactionID != null)
+      ret.add ("mlsOutboundTransactionID", mlsOutboundTransactionID);
     if (verificationResult != null)
       ret.add ("verificationResult", verificationResult);
     if (verificationDetails != null)
       ret.add ("verificationDetails", verificationDetails);
+    if (closedDT != null)
+      ret.add ("closedDT", closedDT);
+    if (closedNote != null)
+      ret.add ("closedNote", closedNote);
     return ret;
   }
 }

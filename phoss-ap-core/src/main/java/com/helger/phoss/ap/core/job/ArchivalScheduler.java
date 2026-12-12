@@ -17,9 +17,11 @@
 package com.helger.phoss.ap.core.job;
 
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.Timer;
 import java.util.TimerTask;
 
+import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,9 +29,11 @@ import com.helger.annotation.Nonnegative;
 import com.helger.base.timing.StopWatch;
 import com.helger.collection.commons.ICommonsList;
 import com.helger.phoss.ap.api.codelist.EMlsSendingTrigger;
+import com.helger.phoss.ap.api.config.APConfigurationProperties;
 import com.helger.phoss.ap.api.model.IInboundTransaction;
 import com.helger.phoss.ap.api.model.IOutboundTransaction;
 import com.helger.phoss.ap.api.otel.CPhossAPOtel;
+import com.helger.phoss.ap.basic.APBasicMetaManager;
 import com.helger.telemetry.Telemetry;
 import com.helger.telemetry.ETelemetrySpanKind;
 import com.helger.telemetry.ITelemetrySpan;
@@ -46,10 +50,39 @@ public final class ArchivalScheduler
 {
   private static final Logger LOGGER = LoggerFactory.getLogger (ArchivalScheduler.class);
 
+  // Added to the MLS reception timeout, so that the missing MLS check had its chance before the
+  // transaction is archived
+  private static final Duration MLS_PENDING_ARCHIVAL_MARGIN = Duration.ofHours (1);
+
   private static Timer s_aTimer;
 
   private ArchivalScheduler ()
   {}
+
+  // Failed transactions completed before this date time are archived even if they were not closed
+  @NonNull
+  private static OffsetDateTime _getFailedCutoffDT ()
+  {
+    return APBasicMetaManager.getTimestampMgr ().getCurrentDateTimeUTC ().minus (APCoreConfig.getArchivalFailedDelay ());
+  }
+
+  /**
+   * @return The date time before which a sent transaction that is still waiting for its MLS must
+   *         have been sent to be archived. A late MLS can only be correlated with a live
+   *         transaction, and the missing MLS check only looks at live transactions. If that check is
+   *         disabled, the default timeout is used, so that a late MLS can still be correlated.
+   */
+  @NonNull
+  private static OffsetDateTime _getMlsPendingCutoffDT ()
+  {
+    Duration aTimeout = APCoreConfig.getMlsReceptionTimeout ();
+    if (aTimeout.isZero ())
+      aTimeout = APConfigurationProperties.MLS_RECEPTION_TIMEOUT_DEFAULT;
+    return APBasicMetaManager.getTimestampMgr ()
+                             .getCurrentDateTimeUTC ()
+                             .minus (aTimeout)
+                             .minus (MLS_PENDING_ARCHIVAL_MARGIN);
+  }
 
   private static void _archiveOutbound (@Nonnegative final int nBatchSize)
   {
@@ -65,13 +98,18 @@ public final class ArchivalScheduler
     {
       try
       {
-        final ICommonsList <IOutboundTransaction> aTransactions = aOutboundMgr.getAllForArchival (nBatchSize);
+        final OffsetDateTime aFailedCutoffDT = _getFailedCutoffDT ();
+        final OffsetDateTime aMlsPendingCutoffDT = _getMlsPendingCutoffDT ();
+        final ICommonsList <IOutboundTransaction> aTransactions = aOutboundMgr.getAllForArchival (nBatchSize,
+                                                                                                  aFailedCutoffDT,
+                                                                                                  aMlsPendingCutoffDT);
         if (aTransactions.isNotEmpty ())
         {
           LOGGER.info ("Archiving " + aTransactions.size () + " outbound transactions");
           for (final IOutboundTransaction aTx : aTransactions)
           {
-            if (aArchivalMgr.archiveOutboundTransaction (aTx.getID ()).isSuccess ())
+            if (aArchivalMgr.archiveOutboundTransaction (aTx.getID (), aFailedCutoffDT, aMlsPendingCutoffDT)
+                            .isSuccess ())
               nArchived++;
           }
         }
@@ -115,14 +153,17 @@ public final class ArchivalScheduler
       {
         final boolean bExcludeMlsPending = APCoreConfig.getMlsSendingTrigger () == EMlsSendingTrigger.API &&
                                            APCoreConfig.isMlsSendingEnabled ();
+        final OffsetDateTime aFailedCutoffDT = _getFailedCutoffDT ();
         final ICommonsList <IInboundTransaction> aTransactions = aInboundMgr.getAllForArchival (nBatchSize,
-                                                                                                bExcludeMlsPending);
+                                                                                                bExcludeMlsPending,
+                                                                                                aFailedCutoffDT);
         if (aTransactions.isNotEmpty ())
         {
           LOGGER.info ("Archiving " + aTransactions.size () + " inbound transactions");
           for (final IInboundTransaction aTx : aTransactions)
           {
-            if (aArchivalMgr.archiveInboundTransaction (aTx.getID (), bExcludeMlsPending).isSuccess ())
+            if (aArchivalMgr.archiveInboundTransaction (aTx.getID (), bExcludeMlsPending, aFailedCutoffDT)
+                            .isSuccess ())
               nArchived++;
           }
         }

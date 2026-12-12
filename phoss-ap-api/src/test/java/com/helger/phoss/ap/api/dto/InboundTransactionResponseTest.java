@@ -46,6 +46,8 @@ import com.helger.phoss.ap.api.model.IInboundTransaction;
  */
 public final class InboundTransactionResponseTest
 {
+  private static final String C2_SUBJECT_NAME = "CN=POP000001,OU=PEPPOL TEST AP,O=ACME\\, Inc.,C=AT";
+
   @Test
   public void testDefaultConstructor ()
   {
@@ -59,6 +61,7 @@ public final class InboundTransactionResponseTest
     assertNull (a.getSbdhInstanceID ());
     assertNull (a.getC2SeatID ());
     assertNull (a.getC3SeatID ());
+    assertNull (a.getC2SubjectName ());
     assertNull (a.getStatus ());
     assertEquals (0, a.getAttemptCount ());
     assertNull (a.getReceivedDT ());
@@ -70,6 +73,7 @@ public final class InboundTransactionResponseTest
     assertFalse (a.isDuplicateAS4 ());
     assertFalse (a.isDuplicateSBDH ());
     assertNull (a.getMlsResponseCode ());
+    assertNull (a.getMlsOutboundTransactionID ());
   }
 
   @Test
@@ -85,6 +89,7 @@ public final class InboundTransactionResponseTest
     a.setSbdhInstanceID ("sbdh-1");
     a.setC2SeatID ("c2seat1");
     a.setC3SeatID ("c3seat1");
+    a.setC2SubjectName ("CN=POP000001,O=ACME,C=AT");
     a.setStatus ("forwarded");
     a.setAttemptCount (3);
     a.setReceivedDT ("2026-03-29T10:00:00Z");
@@ -96,6 +101,7 @@ public final class InboundTransactionResponseTest
     a.setDuplicateAS4 (true);
     a.setDuplicateSBDH (true);
     a.setMlsResponseCode ("AP");
+    a.setMlsOutboundTransactionID ("mls-out-1");
 
     assertEquals ("id1", a.getID ());
     assertEquals ("sender1", a.getSenderID ());
@@ -106,6 +112,7 @@ public final class InboundTransactionResponseTest
     assertEquals ("sbdh-1", a.getSbdhInstanceID ());
     assertEquals ("c2seat1", a.getC2SeatID ());
     assertEquals ("c3seat1", a.getC3SeatID ());
+    assertEquals ("CN=POP000001,O=ACME,C=AT", a.getC2SubjectName ());
     assertEquals ("forwarded", a.getStatus ());
     assertEquals (3, a.getAttemptCount ());
     assertEquals ("2026-03-29T10:00:00Z", a.getReceivedDT ());
@@ -117,6 +124,7 @@ public final class InboundTransactionResponseTest
     assertTrue (a.isDuplicateAS4 ());
     assertTrue (a.isDuplicateSBDH ());
     assertEquals ("AP", a.getMlsResponseCode ());
+    assertEquals ("mls-out-1", a.getMlsOutboundTransactionID ());
   }
 
   @Test
@@ -142,6 +150,7 @@ public final class InboundTransactionResponseTest
     // Fields that were never set must not be contained
     assertFalse (aJson.containsKey ("receiverID"));
     assertFalse (aJson.containsKey ("errorDetails"));
+    assertFalse (aJson.containsKey ("mlsOutboundTransactionID"));
   }
 
   @Test
@@ -170,7 +179,7 @@ public final class InboundTransactionResponseTest
                                                  "inc-1",
                                                  "C2-SEAT",
                                                  "C3-SEAT",
-                                                 "CN=Test",
+                                                 C2_SUBJECT_NAME,
                                                  "iso6523-actorid-upis::0088:sender",
                                                  "iso6523-actorid-upis::0088:receiver",
                                                  "docType-1",
@@ -210,6 +219,9 @@ public final class InboundTransactionResponseTest
     assertEquals ("sbdh-inst-1", aResp.getSbdhInstanceID ());
     assertEquals ("C2-SEAT", aResp.getC2SeatID ());
     assertEquals ("C3-SEAT", aResp.getC3SeatID ());
+    // Passed on unchanged, including the RFC 2253 escaping
+    assertEquals (C2_SUBJECT_NAME, aResp.getC2SubjectName ());
+    assertEquals (C2_SUBJECT_NAME, aResp.toJson ().getValue ("c2SubjectName"));
     assertEquals ("forwarded", aResp.getStatus ());
     assertEquals (2, aResp.getAttemptCount ());
     assertNotNull (aResp.getReceivedDT ());
@@ -221,6 +233,8 @@ public final class InboundTransactionResponseTest
     assertTrue (aResp.isDuplicateAS4 ());
     assertFalse (aResp.isDuplicateSBDH ());
     assertEquals ("AP", aResp.getMlsResponseCode ());
+    assertEquals ("mls-out-1", aResp.getMlsOutboundTransactionID ());
+    assertEquals ("mls-out-1", aResp.toJson ().getValue ("mlsOutboundTransactionID"));
     assertEquals ("rejected", aResp.getVerificationResult ());
     assertEquals ("[{\"level\":\"error\",\"type\":\"business_rule\",\"description\":\"Nope\"}]",
                   aResp.getVerificationDetails ());
@@ -271,12 +285,57 @@ public final class InboundTransactionResponseTest
     assertNull (aResp.getErrorDetails ());
     assertNull (aResp.getC4CountryCode ());
     assertNull (aResp.getMlsResponseCode ());
+    assertNull (aResp.getMlsOutboundTransactionID ());
     assertNull (aResp.getVerificationResult ());
     assertNull (aResp.getVerificationDetails ());
     assertFalse (aResp.isDuplicateAS4 ());
     assertFalse (aResp.isDuplicateSBDH ());
     assertEquals ("received", aResp.getStatus ());
     assertEquals ("pending", aResp.getReportingStatus ());
+  }
+
+  @Test
+  public void testFromDomainWithoutSigningCertificate ()
+  {
+    final OffsetDateTime aNow = OffsetDateTime.of (2026, 3, 29, 10, 0, 0, 0, ZoneOffset.UTC);
+
+    // No signing certificate was available, so an empty subject name was stored
+    final IInboundTransaction aTx = _createMock ("tx-3",
+                                                 "inc-3",
+                                                 "C2-SEAT",
+                                                 "C3-SEAT",
+                                                 "",
+                                                 "sender",
+                                                 "receiver",
+                                                 "docType",
+                                                 "process",
+                                                 "/path/doc.xml",
+                                                 0L,
+                                                 "hash",
+                                                 "as4-msg-3",
+                                                 aNow,
+                                                 "sbdh-3",
+                                                 "AT",
+                                                 null,
+                                                 false,
+                                                 false,
+                                                 EInboundStatus.RECEIVED,
+                                                 0,
+                                                 aNow,
+                                                 null,
+                                                 EReportingStatus.PENDING,
+                                                 null,
+                                                 null,
+                                                 null,
+                                                 EPeppolMLSType.ALWAYS_SEND,
+                                                 null,
+                                                 null,
+                                                 null,
+                                                 null);
+
+    final InboundTransactionResponse aResp = InboundTransactionResponse.fromDomain (aTx);
+    assertNull (aResp.getC2SubjectName ());
+    assertFalse (aResp.toJson ().containsKey ("c2SubjectName"));
   }
 
   @NonNull
@@ -476,6 +535,16 @@ public final class InboundTransactionResponseTest
       }
 
       public String getMlsCorrelatedOutboundTransactionID ()
+      {
+        return null;
+      }
+
+      public OffsetDateTime getClosedDT ()
+      {
+        return null;
+      }
+
+      public String getClosedNote ()
       {
         return null;
       }

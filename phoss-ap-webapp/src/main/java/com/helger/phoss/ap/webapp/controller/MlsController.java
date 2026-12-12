@@ -16,6 +16,8 @@
  */
 package com.helger.phoss.ap.webapp.controller;
 
+import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.List;
 
 import org.jspecify.annotations.NonNull;
@@ -29,6 +31,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.helger.base.string.StringHelper;
@@ -39,6 +42,7 @@ import com.helger.peppol.mls.EPeppolMLSResponseCode;
 import com.helger.peppol.mls.EPeppolMLSStatusReasonCode;
 import com.helger.phoss.ap.api.CPhossAP;
 import com.helger.phoss.ap.api.IInboundTransactionManager;
+import com.helger.phoss.ap.api.IOutboundTransactionManager;
 import com.helger.phoss.ap.api.codelist.EInboundStatus;
 import com.helger.phoss.ap.api.config.APConfigurationProperties;
 import com.helger.phoss.ap.api.dto.InboundTransactionResponse;
@@ -46,10 +50,12 @@ import com.helger.phoss.ap.api.dto.MlsSendIssue;
 import com.helger.phoss.ap.api.dto.MlsSendRequest;
 import com.helger.phoss.ap.api.dto.MlsSlaEntryResponse;
 import com.helger.phoss.ap.api.dto.MlsSlaReportResponse;
+import com.helger.phoss.ap.api.dto.OutboundTransactionResponse;
 import com.helger.phoss.ap.api.dto.ReportResponse;
 import com.helger.phoss.ap.api.model.IInboundTransaction;
 import com.helger.phoss.ap.api.model.MlsOutcome;
 import com.helger.phoss.ap.api.model.MlsOutcomeIssue;
+import com.helger.phoss.ap.basic.APBasicMetaManager;
 import com.helger.phoss.ap.core.APCoreConfig;
 import com.helger.phoss.ap.core.inbound.InboundOrchestrator;
 import com.helger.phoss.ap.core.mls.MlsCreationResult;
@@ -60,6 +66,7 @@ import com.helger.phoss.ap.db.MlsMetricsManagerJdbc.MlsSlaReport;
 import com.helger.phoss.ap.webapp.config.OpenApiConfig;
 
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
@@ -102,6 +109,51 @@ public class MlsController
 
     final var aTxs = aTxMgr.getAllWithoutMlsResponse ();
     final ICommonsList <InboundTransactionResponse> aResult = aTxs.getAllMapped (InboundTransactionResponse::fromDomain);
+    return ResponseEntity.ok (aResult);
+  }
+
+  /**
+   * Get all sent outbound business documents for which no MLS was received yet. This is the
+   * counterpart of {@link #getMissingMls()} for the sending side.
+   * <p>
+   * The result is not limited, so it contains all waiting transactions of the live table. A limit
+   * or paging may be added in a future version.
+   * </p>
+   *
+   * @param bOverdue
+   *        <code>true</code> to only return the transactions that were sent longer than
+   *        <code>mls.reception.timeout</code> ago.
+   * @return List of outbound transactions without an MLS received.
+   * @since 0.15.0
+   */
+  @GetMapping ("/missing-outbound")
+  @Operation (summary = "List sent outbound transactions missing an MLS",
+              description = "Returns all successfully sent outbound business documents for which no MLS was received yet " +
+                            "(mls_status 'pending'), oldest first. Not contained are transactions with the MLS type " +
+                            "'FAILURE_ONLY', for which no MLS is the regular outcome, and transactions with a custom " +
+                            "'MLS_TO', whose MLS is not necessarily sent to this AP. " +
+                            "With 'overdue=true' only the transactions sent longer than 'mls.reception.timeout' ago " +
+                            "are returned - if that check is disabled, all are returned. Since 0.15.0.")
+  @ApiResponses ({ @ApiResponse (responseCode = "200",
+                                 description = "List of sent outbound transactions without an MLS received"),
+                   @ApiResponse (responseCode = "401",
+                                 description = "Missing or invalid API token",
+                                 content = @Content) })
+  public ResponseEntity <List <OutboundTransactionResponse>> getMissingOutboundMls (@Parameter (description = "Only return the transactions sent longer than 'mls.reception.timeout' ago") @RequestParam (value = "overdue",
+                                                                                                                                                                                         defaultValue = "false") final boolean bOverdue)
+  {
+    final IOutboundTransactionManager aTxMgr = APJdbcMetaManager.getOutboundTransactionMgr ();
+
+    OffsetDateTime aMaxCompletedDT = null;
+    if (bOverdue)
+    {
+      final Duration aTimeout = APCoreConfig.getMlsReceptionTimeout ();
+      if (!aTimeout.isZero ())
+        aMaxCompletedDT = APBasicMetaManager.getTimestampMgr ().getCurrentDateTimeUTC ().minus (aTimeout);
+    }
+
+    final var aTxs = aTxMgr.getAllWaitingForMls (aMaxCompletedDT, APCoreConfig.getMlsType ());
+    final ICommonsList <OutboundTransactionResponse> aResult = aTxs.getAllMapped (OutboundTransactionResponse::fromDomain);
     return ResponseEntity.ok (aResult);
   }
 
@@ -221,9 +273,13 @@ public class MlsController
                             "The endpoint returns as soon as the outbound MLS transaction is persisted; the AS4 " +
                             "transmission and its retries happen in the background. " +
                             "Note that with 'mls.type=FAILURE_ONLY' a submitted 'AP' or 'AB' is recorded but not sent - " +
-                            "the response carries the status 'recorded' in that case. Since 0.13.0.")
+                            "the response carries the status 'recorded' in that case. " +
+                            "Since 0.15.0 the response of a created MLS carries 'mlsOutboundTransactionID' and " +
+                            "'mlsSbdhInstanceID', so the MLS can be followed via GET /api/outbound/status/{sbdhInstanceID}. " +
+                            "Since 0.13.0.")
   @ApiResponses ({ @ApiResponse (responseCode = "200",
-                                 description = "MLS created and handed to the outbound sender (status 'sent'), or " +
+                                 description = "MLS created and handed to the outbound sender (status 'sent' - since 0.15.0 " +
+                                               "with the ID and the SBDH Instance Identifier of the outbound MLS transaction), or " +
                                                "recorded only because of the MLS type of the transaction (status 'recorded')"),
                    @ApiResponse (responseCode = "400",
                                  description = "Missing SBDH Instance Identifier, unknown response code, unknown status " +
@@ -418,13 +474,16 @@ public class MlsController
     // The AS4 transmission and its retries happen in the background
     MlsHandler.sendCreatedMlsAsync (aCreationResult);
 
-    return _mlsSendResponse (HttpStatus.OK,
-                             aTx.getID (),
-                             "sent",
-                             "The MLS '" +
-                                     eResponseCode.getID () +
-                                     "' was created as outbound transaction '" +
-                                     aCreationResult.getMlsTxID () +
-                                     "'");
+    final ReportResponse aResponse = new ReportResponse (aTx.getID (),
+                                                         "sent",
+                                                         "The MLS '" +
+                                                                 eResponseCode.getID () +
+                                                                 "' was created as outbound transaction '" +
+                                                                 aCreationResult.getMlsTxID () +
+                                                                 "'");
+    // Allow the caller to follow the MLS until it reaches a final state
+    aResponse.setMlsOutboundTransactionID (aCreationResult.getMlsTxID ());
+    aResponse.setMlsSbdhInstanceID (aCreationResult.mlsTx ().getSbdhInstanceID ());
+    return ResponseEntity.ok (aResponse);
   }
 }

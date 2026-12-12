@@ -16,6 +16,7 @@
  */
 package com.helger.phoss.ap.observability;
 
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
 
@@ -277,6 +278,24 @@ public class APNotificationHandlerObservability implements IAPNotificationHandle
                                  .peppol ("sbdh_instance_id", sSbdhInstanceID)
                                  .outboundTransaction (aTransaction)
                                  .error (sErrorDetails != null ? sErrorDetails : "Outbound permanent sending failure"));
+  }
+
+  public void onOutboundMlsMissing (@NonNull final IOutboundTransaction aTransaction, @NonNull final Duration aTimeout)
+  {
+    final String sTransactionID = aTransaction.getID ();
+    final String sSbdhInstanceID = aTransaction.getSbdhInstanceID ();
+    final String sMsg = "Outbound MLS missing after " + aTimeout;
+    final Attributes aAttrs = Attributes.of (AttributeKey.stringKey (CPhossAPOtel.ATTR_TRANSACTION_ID), sTransactionID,
+                                             AttributeKey.stringKey (CPhossAPOtel.ATTR_SBDH_INSTANCE_ID), sSbdhInstanceID);
+    _recordSpanError (sMsg, aAttrs);
+
+    _logWarnSafe (ObservabilityEcsJson.createWarn ("onOutboundMlsMissing")
+                                      .peppol ("direction", "OUTBOUND")
+                                      .peppol ("transaction_id", sTransactionID)
+                                      .peppol ("sbdh_instance_id", sSbdhInstanceID)
+                                      .peppol ("timeout", aTimeout.toString ())
+                                      .outboundTransaction (aTransaction)
+                                      .error (sMsg));
   }
 
   public void onPeppolReportingTSRFailure (@NonNull final YearMonth aYearMonth)

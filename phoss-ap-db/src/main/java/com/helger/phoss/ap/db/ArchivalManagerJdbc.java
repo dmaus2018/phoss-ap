@@ -30,10 +30,12 @@ import com.helger.base.numeric.mutable.MutableBoolean;
 import com.helger.base.state.ESuccess;
 import com.helger.base.tostring.ToStringGenerator;
 import com.helger.collection.commons.ICommonsList;
+import com.helger.db.api.EDatabaseSystemType;
 import com.helger.db.api.helper.DBValueHelper;
 import com.helger.db.jdbc.callback.ConstantPreparedStatementDataProvider;
 import com.helger.db.jdbc.executor.DBExecutor;
 import com.helger.db.jdbc.executor.DBResultRow;
+import com.helger.phoss.ap.api.CPhossAP;
 import com.helger.phoss.ap.api.IArchivalManager;
 import com.helger.phoss.ap.api.datetime.IAPTimestampManager;
 
@@ -47,6 +49,7 @@ public class ArchivalManagerJdbc extends AbstractAPJdbcManager implements IArchi
   private static final Logger LOGGER = LoggerFactory.getLogger (ArchivalManagerJdbc.class);
 
   private final String m_sTableNamePrefix;
+  private final String m_sForUpdateSkipLocked;
 
   /**
    * Constructor.
@@ -55,11 +58,17 @@ public class ArchivalManagerJdbc extends AbstractAPJdbcManager implements IArchi
    *        The timestamp manager to use. May not be <code>null</code>.
    * @param sTableNamePrefix
    *        The database table name prefix. May not be <code>null</code>.
+   * @param eDBType
+   *        The database system type, to lock rows correctly. May not be <code>null</code>. Since
+   *        0.15.0.
    */
-  public ArchivalManagerJdbc (@NonNull final IAPTimestampManager aTimestampMgr, @NonNull final String sTableNamePrefix)
+  public ArchivalManagerJdbc (@NonNull final IAPTimestampManager aTimestampMgr,
+                              @NonNull final String sTableNamePrefix,
+                              @NonNull final EDatabaseSystemType eDBType)
   {
     super (aTimestampMgr);
     m_sTableNamePrefix = sTableNamePrefix;
+    m_sForUpdateSkipLocked = getForUpdateSkipLockedClause (eDBType);
   }
 
   // The candidate SELECT holds no lock, so the row is locked here - and only if it is still
@@ -74,19 +83,25 @@ public class ArchivalManagerJdbc extends AbstractAPJdbcManager implements IArchi
                                                                  sTable +
                                                                  " WHERE id=? AND " +
                                                                  sArchivalCondition +
-                                                                 " FOR UPDATE SKIP LOCKED",
+                                                                 m_sForUpdateSkipLocked,
                                                                  aParams);
     return aRows != null && aRows.isNotEmpty ();
   }
 
   /** {@inheritDoc} */
   @NonNull
-  public ESuccess archiveOutboundTransaction (@Nonempty final String sID)
+  public ESuccess archiveOutboundTransaction (@Nonempty final String sID,
+                                              @NonNull final OffsetDateTime aFailedCutoffDT,
+                                              @NonNull final OffsetDateTime aMlsPendingCutoffDT)
   {
     ValueEnforcer.notEmpty (sID, "ID");
+    ValueEnforcer.notNull (aFailedCutoffDT, "FailedCutoffDT");
+    ValueEnforcer.notNull (aMlsPendingCutoffDT, "MlsPendingCutoffDT");
 
     final ConstantPreparedStatementDataProvider aParams = new ConstantPreparedStatementDataProvider (sID);
-    final String sArchivalCondition = OutboundTransactionManagerJdbc.getArchivalCondition (aParams);
+    final String sArchivalCondition = OutboundTransactionManagerJdbc.getArchivalCondition (aFailedCutoffDT,
+                                                                                           aMlsPendingCutoffDT,
+                                                                                           aParams);
 
     final DBExecutor aExecutor = newExecutor ();
     final MutableBoolean aArchived = new MutableBoolean (false);
@@ -127,6 +142,14 @@ public class ArchivalManagerJdbc extends AbstractAPJdbcManager implements IArchi
       aExecutor.insertOrUpdateOrDelete ("DELETE FROM " + m_sTableNamePrefix + "outbound_transaction" + " WHERE id=?",
                                         new ConstantPreparedStatementDataProvider (sID));
 
+      // The claim of the missing MLS notification is only needed while the transaction is live
+      aExecutor.insertOrUpdateOrDelete ("DELETE FROM " +
+                                        m_sTableNamePrefix +
+                                        "ap_claim" +
+                                        " WHERE claim_type=? AND claim_key=?",
+                                        new ConstantPreparedStatementDataProvider (CPhossAP.CLAIM_TYPE_OUTBOUND_MLS_MISSING,
+                                                                                   sID));
+
       aArchived.set (true);
       LOGGER.info ("Archived outbound transaction '" + sID + "'");
     });
@@ -135,12 +158,17 @@ public class ArchivalManagerJdbc extends AbstractAPJdbcManager implements IArchi
 
   /** {@inheritDoc} */
   @NonNull
-  public ESuccess archiveInboundTransaction (final String sID, final boolean bExcludeMlsPending)
+  public ESuccess archiveInboundTransaction (final String sID,
+                                             final boolean bExcludeMlsPending,
+                                             @NonNull final OffsetDateTime aFailedCutoffDT)
   {
     ValueEnforcer.notEmpty (sID, "ID");
+    ValueEnforcer.notNull (aFailedCutoffDT, "FailedCutoffDT");
 
     final ConstantPreparedStatementDataProvider aParams = new ConstantPreparedStatementDataProvider (sID);
-    final String sArchivalCondition = InboundTransactionManagerJdbc.getArchivalCondition (bExcludeMlsPending, aParams);
+    final String sArchivalCondition = InboundTransactionManagerJdbc.getArchivalCondition (bExcludeMlsPending,
+                                                                                          aFailedCutoffDT,
+                                                                                          aParams);
 
     final DBExecutor aExecutor = newExecutor ();
     final MutableBoolean aArchived = new MutableBoolean (false);
@@ -205,7 +233,7 @@ public class ArchivalManagerJdbc extends AbstractAPJdbcManager implements IArchi
                                                                  " ORDER BY completed_dt" +
                                                                  " LIMIT " +
                                                                  nBatchSize +
-                                                                 " FOR UPDATE SKIP LOCKED",
+                                                                 m_sForUpdateSkipLocked,
                                                                  new ConstantPreparedStatementDataProvider (DBValueHelper.toTimestamp (aCutoff)));
     if (aRows == null || aRows.isEmpty ())
       return 0;
@@ -263,7 +291,7 @@ public class ArchivalManagerJdbc extends AbstractAPJdbcManager implements IArchi
                                                                  " ORDER BY completed_dt" +
                                                                  " LIMIT " +
                                                                  nBatchSize +
-                                                                 " FOR UPDATE SKIP LOCKED",
+                                                                 m_sForUpdateSkipLocked,
                                                                  new ConstantPreparedStatementDataProvider (DBValueHelper.toTimestamp (aCutoff)));
     if (aRows == null || aRows.isEmpty ())
       return 0;
