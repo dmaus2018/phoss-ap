@@ -249,10 +249,8 @@ public class DocumentPayloadManagerDb extends AbstractAPJdbcManager implements
   public byte @NonNull [] readDocument (@NonNull final String sAbsolutePath)
   {
     final var aJdbcConfig = APJdbcMetaManager.getJdbcConfig ();
-    final var aDSP = new com.helger.db.jdbc.DataSourceProviderFromJdbcConfiguration (aJdbcConfig);
-    final javax.sql.DataSource aDS = aDSP.getDataSource ();
-
-    try (final java.sql.Connection aConn = aDS.getConnection ();
+    try (final var aDSP = new com.helger.db.jdbc.DataSourceProviderFromJdbcConfiguration (aJdbcConfig);
+         final java.sql.Connection aConn = aDSP.getDataSource ().getConnection ();
          final java.sql.PreparedStatement aPS = aConn.prepareStatement ("SELECT content FROM " + _getTableName () + " WHERE file_path=?"))
     {
       aPS.setString (1, sAbsolutePath);
@@ -274,7 +272,7 @@ public class DocumentPayloadManagerDb extends AbstractAPJdbcManager implements
         }
       }
     }
-    catch (final java.sql.SQLException ex)
+    catch (final java.sql.SQLException | IOException ex)
     {
       throw new IllegalStateException ("Failed to read payload from DB for path: " + sAbsolutePath, ex);
     }
