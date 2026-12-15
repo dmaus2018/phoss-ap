@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.helger.phoss.ap.api;
+package com.helger.phoss.ap.audit;
 
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -23,7 +23,7 @@ import com.helger.annotation.Nonempty;
 import com.helger.base.state.ESuccess;
 import com.helger.collection.commons.ICommonsList;
 import com.helger.collection.commons.ICommonsMap;
-import com.helger.phoss.ap.api.model.ITransactionAuditItem;
+import com.helger.phoss.ap.audit.model.ITransactionAuditItem;
 
 /**
  * Manager interface for transaction lifecycle history and operator action audit log.
@@ -45,7 +45,7 @@ public interface ITransactionAuditManager
    *        "OPERATOR_ACTION" or "STATUS_CHANGE". Never <code>null</code>.
    * @param sAction
    *        Action code (e.g. "REPLAY_INBOUND", "REVERIFY_AND_FORWARD_INBOUND", "REPLAY_OUTBOUND",
-   *        "SEND_OUTBOUND_MANUAL", "C4_REPORTING_SUBMIT"). Never <code>null</code>.
+   *        "CLOSE_INBOUND", "CLOSE_OUTBOUND"). Never <code>null</code>.
    * @param sFromStatus
    *        Status before operation, or <code>null</code>.
    * @param sToStatus

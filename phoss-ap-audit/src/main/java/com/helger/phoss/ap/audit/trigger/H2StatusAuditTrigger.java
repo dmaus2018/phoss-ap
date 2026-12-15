@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.helger.phoss.ap.db.trigger;
+package com.helger.phoss.ap.audit.trigger;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -25,8 +25,8 @@ import java.util.Objects;
 import org.h2.api.Trigger;
 
 /**
- * H2 Database Trigger to automatically capture transaction lifecycle status and retry
- * count transitions into the {@code transaction_audit_log} table.
+ * H2 Database Trigger to automatically capture transaction lifecycle status and retry count
+ * transitions into the {@code transaction_audit_log} table.
  *
  * @author Philip Helger
  */

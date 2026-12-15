@@ -15,16 +15,12 @@
 -- limitations under the License.
 --
 
--- Transaction lifecycle history and operator audit log (idempotent for 0.13 -> 0.14 upgrades
--- where this migration previously ran as V6 before V6__InboundMlsCorrelation was introduced).
+-- Standalone transaction lifecycle history and operator audit log (DB2)
+-- Managed in its own Flyway history table (ap_audit_flyway_history), independent of core phoss-ap migrations.
 -- SQLSTATE 42710 = object already exists; SQLSTATE 42711 = column already exists.
 
 BEGIN
   DECLARE CONTINUE HANDLER FOR SQLSTATE '42710', SQLSTATE '42711' BEGIN END;
-
-  -- Ensure V6 mls_correlated_outbound_transaction_id column exists if upgrading from pre-0.14
-  EXECUTE IMMEDIATE 'ALTER TABLE inbound_transaction ADD COLUMN mls_correlated_outbound_transaction_id VARCHAR(255)';
-  EXECUTE IMMEDIATE 'ALTER TABLE inbound_transaction_archive ADD COLUMN mls_correlated_outbound_transaction_id VARCHAR(255)';
 
   EXECUTE IMMEDIATE 'CREATE TABLE transaction_audit_log (
     id                  BIGINT        NOT NULL GENERATED ALWAYS AS IDENTITY (START WITH 1 INCREMENT BY 1),
@@ -71,5 +67,3 @@ BEGIN
       o.status, n.status, n.attempt_count, ''SYSTEM'', CURRENT_TIMESTAMP, n.error_details
     )';
 END;
-CALL SYSPROC.ADMIN_CMD('REORG TABLE inbound_transaction');
-CALL SYSPROC.ADMIN_CMD('REORG TABLE inbound_transaction_archive');

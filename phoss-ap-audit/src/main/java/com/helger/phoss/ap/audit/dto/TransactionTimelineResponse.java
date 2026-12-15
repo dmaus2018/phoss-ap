@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.helger.phoss.ap.api.dto;
+package com.helger.phoss.ap.audit.dto;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,7 +30,8 @@ import com.helger.json.JsonObject;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 /**
- * REST API response DTO containing the complete chronological timeline and replay indicator for a transaction.
+ * REST API response DTO containing the complete chronological timeline and replay indicator for a
+ * transaction.
  *
  * @author Philip Helger
  */

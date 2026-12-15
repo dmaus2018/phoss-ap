@@ -15,7 +15,8 @@
 -- limitations under the License.
 --
 
--- Transaction lifecycle history and operator audit log
+-- Standalone transaction lifecycle history and operator audit log (MySQL)
+-- Managed in its own Flyway history table (ap_audit_flyway_history), independent of core phoss-ap migrations.
 
 CREATE TABLE IF NOT EXISTS `transaction_audit_log` (
   `id`                  BIGINT        NOT NULL AUTO_INCREMENT,
@@ -30,7 +31,9 @@ CREATE TABLE IF NOT EXISTS `transaction_audit_log` (
   `performed_by`        VARCHAR(256)  NOT NULL DEFAULT 'SYSTEM',
   `performed_dt`        DATETIME(6)   NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `details`             TEXT,
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  INDEX `idx_tx_audit_sbdh` (`sbdh_instance_id`, `performed_dt`),
+  INDEX `idx_tx_audit_tx_id` (`transaction_id`)
 );
 
 DROP TRIGGER IF EXISTS `trg_inbound_status_audit`;

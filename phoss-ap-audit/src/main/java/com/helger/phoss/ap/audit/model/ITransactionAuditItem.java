@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.helger.phoss.ap.api.model;
+package com.helger.phoss.ap.audit.model;
 
 import java.time.OffsetDateTime;
 
@@ -24,7 +24,8 @@ import org.jspecify.annotations.Nullable;
 import com.helger.annotation.Nonempty;
 
 /**
- * Read-only view of a single transaction audit log event (lifecycle status change or operator action).
+ * Read-only view of a single transaction audit log event (lifecycle status change or operator
+ * action).
  *
  * @author Philip Helger
  */
@@ -64,14 +65,15 @@ public interface ITransactionAuditItem
 
   /**
    * @return Action name, e.g. "STATUS_UPDATE", "REPLAY_INBOUND", "REVERIFY_AND_FORWARD_INBOUND",
-   *         "REPLAY_OUTBOUND", "SEND_OUTBOUND_MANUAL", "C4_REPORTING_SUBMIT". Never <code>null</code>.
+   *         "REPLAY_OUTBOUND", "CLOSE_INBOUND", "CLOSE_OUTBOUND". Never <code>null</code>.
    */
   @NonNull
   @Nonempty
   String getAction ();
 
   /**
-   * @return Previous status before transition, or <code>null</code> for action events without state shift.
+   * @return Previous status before transition, or <code>null</code> for action events without state
+   *         shift.
    */
   @Nullable
   String getFromStatus ();

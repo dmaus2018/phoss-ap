@@ -15,10 +15,8 @@
 -- limitations under the License.
 --
 
--- Transaction lifecycle history and operator audit log
-
-ALTER TABLE inbound_transaction         ADD COLUMN IF NOT EXISTS mls_correlated_outbound_transaction_id TEXT;
-ALTER TABLE inbound_transaction_archive ADD COLUMN IF NOT EXISTS mls_correlated_outbound_transaction_id TEXT;
+-- Standalone transaction lifecycle history and operator audit log (PostgreSQL)
+-- Managed in its own Flyway history table (ap_audit_flyway_history), independent of core phoss-ap migrations.
 
 CREATE TABLE IF NOT EXISTS transaction_audit_log (
   id                  BIGINT        NOT NULL GENERATED ALWAYS AS IDENTITY,
@@ -31,7 +29,7 @@ CREATE TABLE IF NOT EXISTS transaction_audit_log (
   to_status           VARCHAR(50),
   attempt_count       INT,
   performed_by        VARCHAR(256)  NOT NULL DEFAULT 'SYSTEM',
-  performed_dt        TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  performed_dt        TIMESTAMPTZ   NOT NULL DEFAULT CURRENT_TIMESTAMP,
   details             TEXT,
   CONSTRAINT pk_transaction_audit_log PRIMARY KEY (id)
 );
@@ -39,14 +37,39 @@ CREATE TABLE IF NOT EXISTS transaction_audit_log (
 CREATE INDEX IF NOT EXISTS idx_tx_audit_sbdh ON transaction_audit_log (sbdh_instance_id, performed_dt);
 CREATE INDEX IF NOT EXISTS idx_tx_audit_tx_id ON transaction_audit_log (transaction_id);
 
--- Trigger for inbound transaction status updates
-CREATE TRIGGER IF NOT EXISTS trg_inbound_status_audit
+CREATE OR REPLACE FUNCTION trg_fn_transaction_status_audit()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF (OLD.status IS DISTINCT FROM NEW.status OR OLD.attempt_count IS DISTINCT FROM NEW.attempt_count) THEN
+    INSERT INTO transaction_audit_log (
+      transaction_id, sbdh_instance_id, direction, event_type, action,
+      from_status, to_status, attempt_count, performed_by, performed_dt, details
+    ) VALUES (
+      NEW.id,
+      NEW.sbdh_instance_id,
+      TG_ARGV[0],
+      'STATUS_CHANGE',
+      'STATUS_UPDATE',
+      OLD.status,
+      NEW.status,
+      NEW.attempt_count,
+      'SYSTEM',
+      CURRENT_TIMESTAMP,
+      NEW.error_details
+    );
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_inbound_status_audit ON inbound_transaction;
+CREATE TRIGGER trg_inbound_status_audit
 AFTER UPDATE ON inbound_transaction
 FOR EACH ROW
-CALL "com.helger.phoss.ap.db.trigger.H2StatusAuditTrigger";
+EXECUTE FUNCTION trg_fn_transaction_status_audit('INBOUND');
 
--- Trigger for outbound transaction status updates
-CREATE TRIGGER IF NOT EXISTS trg_outbound_status_audit
+DROP TRIGGER IF EXISTS trg_outbound_status_audit ON outbound_transaction;
+CREATE TRIGGER trg_outbound_status_audit
 AFTER UPDATE ON outbound_transaction
 FOR EACH ROW
-CALL "com.helger.phoss.ap.db.trigger.H2StatusAuditTrigger";
+EXECUTE FUNCTION trg_fn_transaction_status_audit('OUTBOUND');

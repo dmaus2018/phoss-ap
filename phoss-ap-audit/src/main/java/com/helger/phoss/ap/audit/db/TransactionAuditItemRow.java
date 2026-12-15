@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.helger.phoss.ap.db.dto;
+package com.helger.phoss.ap.audit.db;
 
 import java.time.OffsetDateTime;
 
@@ -24,7 +24,7 @@ import org.jspecify.annotations.Nullable;
 import com.helger.annotation.Nonempty;
 import com.helger.base.enforce.ValueEnforcer;
 import com.helger.db.jdbc.executor.DBResultRow;
-import com.helger.phoss.ap.api.model.ITransactionAuditItem;
+import com.helger.phoss.ap.audit.model.ITransactionAuditItem;
 
 /**
  * Implementation of {@link ITransactionAuditItem} created from JDBC result row.

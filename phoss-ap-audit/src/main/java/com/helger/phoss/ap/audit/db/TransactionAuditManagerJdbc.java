@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.helger.phoss.ap.db;
+package com.helger.phoss.ap.audit.db;
 
 import java.time.OffsetDateTime;
 
@@ -31,36 +31,72 @@ import com.helger.collection.commons.CommonsArrayList;
 import com.helger.collection.commons.CommonsHashMap;
 import com.helger.collection.commons.ICommonsList;
 import com.helger.collection.commons.ICommonsMap;
+import com.helger.db.api.helper.DBSystemHelper;
 import com.helger.db.api.helper.DBValueHelper;
 import com.helger.db.jdbc.callback.ConstantPreparedStatementDataProvider;
 import com.helger.db.jdbc.executor.DBResultRow;
-import com.helger.phoss.ap.api.ITransactionAuditManager;
 import com.helger.phoss.ap.api.datetime.IAPTimestampManager;
-import com.helger.phoss.ap.api.model.ITransactionAuditItem;
-import com.helger.phoss.ap.db.dto.TransactionAuditItemRow;
+import com.helger.phoss.ap.audit.ITransactionAuditManager;
+import com.helger.phoss.ap.audit.model.ITransactionAuditItem;
+import com.helger.phoss.ap.basic.APBasicMetaManager;
+import com.helger.phoss.ap.db.APJdbcMetaManager;
+import com.helger.phoss.ap.db.AbstractAPJdbcManager;
+import com.helger.phoss.ap.db.config.APJdbcConfiguration;
 
 /**
- * JDBC implementation of {@link ITransactionAuditManager}.
- * Stores transaction lifecycle history and operator action audit records in the database
- * and concurrently streams audit events to Elasticsearch in Elastic Common Schema (ECS) format via SLF4J MDC.
+ * JDBC implementation of {@link ITransactionAuditManager}. Stores transaction lifecycle history and
+ * operator action audit records in {@code transaction_audit_log} and concurrently streams audit
+ * events to Elasticsearch/SIEM in Elastic Common Schema (ECS) format via SLF4J MDC.
  *
  * @author Philip Helger
  */
 public class TransactionAuditManagerJdbc extends AbstractAPJdbcManager implements ITransactionAuditManager
 {
-  private static final Logger LOGGER = LoggerFactory.getLogger (TransactionAuditManagerJdbc.class);
   private static final Logger AUDIT_LOGGER = LoggerFactory.getLogger ("AUDIT_TRAIL");
 
   private static final String COLS = "id, transaction_id, sbdh_instance_id, direction, event_type, action, " +
                                      "from_status, to_status, attempt_count, performed_by, performed_dt, details";
 
-  private final String m_sTableName;
+  private volatile String m_sTableName;
 
+  /**
+   * Default constructor that resolves the timestamp manager and table name prefix lazily from
+   * {@link APBasicMetaManager} and {@link APJdbcMetaManager}.
+   */
+  public TransactionAuditManagerJdbc ()
+  {
+    super (() -> APBasicMetaManager.getTimestampMgr ().getCurrentDateTimeUTC ());
+  }
+
+  /**
+   * Constructor with explicit timestamp manager and table name prefix.
+   *
+   * @param aTimestampMgr
+   *        Timestamp manager. May not be <code>null</code>.
+   * @param sTableNamePrefix
+   *        Database table name prefix (including trailing dot if schema-qualified). May not be
+   *        <code>null</code>.
+   */
   public TransactionAuditManagerJdbc (@NonNull final IAPTimestampManager aTimestampMgr,
                                       @NonNull final String sTableNamePrefix)
   {
     super (aTimestampMgr);
     m_sTableName = sTableNamePrefix + "transaction_audit_log";
+  }
+
+  @NonNull
+  private String _getTableName ()
+  {
+    String sTableName = m_sTableName;
+    if (sTableName == null)
+    {
+      final APJdbcConfiguration aJdbcConfig = APJdbcMetaManager.getJdbcConfig ();
+      sTableName = DBSystemHelper.getTableNamePrefix (aJdbcConfig.getJdbcDatabaseSystemType (),
+                                                      aJdbcConfig.getJdbcSchema ()) +
+                   "transaction_audit_log";
+      m_sTableName = sTableName;
+    }
+    return sTableName;
   }
 
   @Override
@@ -79,7 +115,7 @@ public class TransactionAuditManagerJdbc extends AbstractAPJdbcManager implement
     final OffsetDateTime aNow = now ();
 
     final long nRowsAffected = newExecutor ().insertOrUpdateOrDelete ("INSERT INTO " +
-                                                                      m_sTableName +
+                                                                      _getTableName () +
                                                                       " (transaction_id, sbdh_instance_id, direction, event_type, action, " +
                                                                       "from_status, to_status, attempt_count, performed_by, performed_dt, details)" +
                                                                       " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -144,7 +180,7 @@ public class TransactionAuditManagerJdbc extends AbstractAPJdbcManager implement
     final ICommonsList <DBResultRow> aRows = newExecutor ().queryAll ("SELECT " +
                                                                       COLS +
                                                                       " FROM " +
-                                                                      m_sTableName +
+                                                                      _getTableName () +
                                                                       " WHERE sbdh_instance_id=?" +
                                                                       " ORDER BY performed_dt ASC, id ASC",
                                                                       new ConstantPreparedStatementDataProvider (sSbdhInstanceID));
@@ -162,7 +198,7 @@ public class TransactionAuditManagerJdbc extends AbstractAPJdbcManager implement
     final ICommonsList <DBResultRow> aRows = newExecutor ().queryAll ("SELECT " +
                                                                       COLS +
                                                                       " FROM " +
-                                                                      m_sTableName +
+                                                                      _getTableName () +
                                                                       " WHERE transaction_id=?" +
                                                                       " ORDER BY performed_dt ASC, id ASC",
                                                                       new ConstantPreparedStatementDataProvider (sTransactionID));
@@ -177,15 +213,15 @@ public class TransactionAuditManagerJdbc extends AbstractAPJdbcManager implement
   @NonNull
   public ICommonsMap <String, Integer> getReplayCountsBySbdhInstanceID ()
   {
-    final ICommonsList <DBResultRow> aRows = newExecutor ().queryAll (
-        "SELECT sbdh_instance_id, COUNT(*) FROM " + m_sTableName +
-        " WHERE action LIKE '%REPLAY%' OR action LIKE '%REVERIFY%' GROUP BY sbdh_instance_id");
+    final ICommonsList <DBResultRow> aRows = newExecutor ().queryAll ("SELECT sbdh_instance_id, COUNT(*) FROM " +
+                                                                      _getTableName () +
+                                                                      " WHERE action LIKE '%REPLAY%' OR action LIKE '%REVERIFY%' GROUP BY sbdh_instance_id");
     final ICommonsMap <String, Integer> ret = new CommonsHashMap <> ();
     if (aRows != null)
       for (final DBResultRow aRow : aRows)
       {
         final String sID = aRow.getAsString (0);
-        final Integer nCount = aRow.getAsInt (1);
+        final Integer nCount = aRow.getAsIntObj (1);
         if (sID != null && !sID.trim ().isEmpty () && nCount != null)
           ret.put (sID, nCount);
       }

@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.helger.phoss.ap.api.dto;
+package com.helger.phoss.ap.audit.dto;
 
 import java.time.format.DateTimeFormatter;
 
@@ -23,12 +23,13 @@ import org.jspecify.annotations.Nullable;
 
 import com.helger.json.IJsonObject;
 import com.helger.json.JsonObject;
-import com.helger.phoss.ap.api.model.ITransactionAuditItem;
+import com.helger.phoss.ap.audit.model.ITransactionAuditItem;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 
 /**
- * DTO representing an individual event (database status update or operator action) in a transaction timeline.
+ * DTO representing an individual event (database status update or operator action) in a transaction
+ * timeline.
  *
  * @author Philip Helger
  */
@@ -86,7 +87,8 @@ public class TimelineEventItem
     this.toStatus = aItem.getToStatus ();
     this.attemptCount = aItem.getAttemptCount ();
     this.performedBy = aItem.getPerformedBy ();
-    this.performedDT = aItem.getPerformedDT () != null ? DateTimeFormatter.ISO_OFFSET_DATE_TIME.format (aItem.getPerformedDT ()) : null;
+    this.performedDT = aItem.getPerformedDT () != null ? DateTimeFormatter.ISO_OFFSET_DATE_TIME.format (aItem.getPerformedDT ())
+                                                       : null;
     this.details = aItem.getDetails ();
   }
 
