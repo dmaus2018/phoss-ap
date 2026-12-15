@@ -55,7 +55,7 @@
     <awssdk.version>2.60.4</awssdk.version>
     <commons-compression.version>1.28.0</commons-compression.version>
     <commons-lang.version>3.22.0</commons-lang.version>
-    <docker-java.version>3.7.1</docker-java.version>
+    <docker-java.version>3.3.0</docker-java.version>
     <failsafe.version>3.3.2</failsafe.version>
     <flyway.version>13.14.0</flyway.version>
     <h2.version>2.5.252</h2.version>
