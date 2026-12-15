@@ -55,6 +55,7 @@
     <awssdk.version>2.60.4</awssdk.version>
     <commons-compression.version>1.28.0</commons-compression.version>
     <commons-lang.version>3.22.0</commons-lang.version>
+    <docker-java.version>3.7.1</docker-java.version>
     <failsafe.version>3.3.2</failsafe.version>
     <flyway.version>13.14.0</flyway.version>
     <h2.version>2.5.252</h2.version>
@@ -321,6 +322,23 @@
         <groupId>io.swagger.core.v3</groupId>
         <artifactId>swagger-annotations-jakarta</artifactId>
         <version>${swagger-annotations.version}</version>
+      </dependency>
+
+      <!-- Override docker-java 3.4.2 (pulled by testcontainers) quarantined by Nexus Firewall -->
+      <dependency>
+        <groupId>com.github.docker-java</groupId>
+        <artifactId>docker-java-api</artifactId>
+        <version>${docker-java.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.github.docker-java</groupId>
+        <artifactId>docker-java-transport</artifactId>
+        <version>${docker-java.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.github.docker-java</groupId>
+        <artifactId>docker-java-transport-zerodep</artifactId>
+        <version>${docker-java.version}</version>
       </dependency>
 
       <!-- Internal modules -->
