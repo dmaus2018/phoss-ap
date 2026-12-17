@@ -17,16 +17,30 @@
 package com.helger.phoss.ap.webapp.controller;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
+import com.helger.base.state.ESuccess;
+import com.helger.phoss.ap.api.IInboundTransactionManager;
+import com.helger.phoss.ap.api.IOutboundTransactionManager;
+import com.helger.phoss.ap.api.codelist.EInboundStatus;
+import com.helger.phoss.ap.api.codelist.EOutboundStatus;
+import com.helger.phoss.ap.api.codelist.EReportingStatus;
+import com.helger.phoss.ap.api.codelist.ETransactionType;
 import com.helger.phoss.ap.api.dto.OutboundS3SubmitRequest;
+import com.helger.phoss.ap.api.mgr.IDocumentPayloadManager;
+import com.helger.phoss.ap.api.model.IInboundTransaction;
+import com.helger.phoss.ap.api.model.IOutboundTransaction;
+import com.helger.phoss.ap.basic.APBasicMetaManager;
 import com.helger.phoss.ap.core.APCoreConfig;
+import com.helger.phoss.ap.db.APJdbcMetaManager;
 
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -207,5 +221,86 @@ final class ControllerInputValidationTest
     assertEquals (HttpStatus.BAD_REQUEST, aController.getOutboundPayload (BAD_CONTROL).getStatusCode ());
     assertEquals (HttpStatus.BAD_REQUEST, aController.closeOutbound (BAD_CONTROL, "note").getStatusCode ());
     assertEquals (HttpStatus.BAD_REQUEST, aController.resetCircuitBreaker (BAD_CONTROL).getStatusCode ());
+  }
+
+  @Test
+  void testOutboundStatusValidNotFoundLogsEscaped ()
+  {
+    final OutboundController aController = new OutboundController ();
+    final IOutboundTransactionManager aTxMgr = mock (IOutboundTransactionManager.class);
+    when (aTxMgr.getBySbdhInstanceIDIncludingArchive ("sbdh-1")).thenReturn (null);
+    when (aTxMgr.getByIDIncludingArchive ("tx-1")).thenReturn (null);
+
+    try (final MockedStatic <APJdbcMetaManager> aJdbc = mockStatic (APJdbcMetaManager.class))
+    {
+      aJdbc.when (APJdbcMetaManager::getOutboundTransactionMgr).thenReturn (aTxMgr);
+
+      assertEquals (HttpStatus.NOT_FOUND, aController.getStatus ("sbdh-1", true).getStatusCode ());
+      assertEquals (HttpStatus.NOT_FOUND, aController.getStatusByID ("tx-1", true).getStatusCode ());
+    }
+  }
+
+  @Test
+  void testOperationsPayloadReadErrorLogsEscaped ()
+  {
+    final OperationsController aController = new OperationsController ();
+    final IInboundTransactionManager aInMgr = mock (IInboundTransactionManager.class);
+    final IOutboundTransactionManager aOutMgr = mock (IOutboundTransactionManager.class);
+    final IDocumentPayloadManager aDocMgr = mock (IDocumentPayloadManager.class);
+
+    final IInboundTransaction aInTx = mock (IInboundTransaction.class);
+    when (aInTx.getDocumentPath ()).thenReturn ("/missing/in.xml");
+    when (aInMgr.getBySbdhInstanceIDIncludingArchive ("in-1")).thenReturn (aInTx);
+
+    final IOutboundTransaction aOutTx = mock (IOutboundTransaction.class);
+    when (aOutTx.getDocumentPath ()).thenReturn ("/missing/out.xml");
+    when (aOutMgr.getBySbdhInstanceIDIncludingArchive ("out-1")).thenReturn (aOutTx);
+
+    when (aDocMgr.readDocument (anyString ())).thenThrow (new IllegalStateException ("boom"));
+
+    try (final MockedStatic <APJdbcMetaManager> aJdbc = mockStatic (APJdbcMetaManager.class);
+         final MockedStatic <APBasicMetaManager> aBasic = mockStatic (APBasicMetaManager.class))
+    {
+      aJdbc.when (APJdbcMetaManager::getInboundTransactionMgr).thenReturn (aInMgr);
+      aJdbc.when (APJdbcMetaManager::getOutboundTransactionMgr).thenReturn (aOutMgr);
+      aBasic.when (APBasicMetaManager::getDocPayloadMgr).thenReturn (aDocMgr);
+
+      assertEquals (HttpStatus.NOT_FOUND, aController.getInboundPayload ("in-1").getStatusCode ());
+      assertEquals (HttpStatus.NOT_FOUND, aController.getOutboundPayload ("out-1").getStatusCode ());
+    }
+  }
+
+  @Test
+  void testOperationsCloseSuccessLogsEscaped ()
+  {
+    final OperationsController aController = new OperationsController ();
+    final IInboundTransactionManager aInMgr = mock (IInboundTransactionManager.class);
+    final IOutboundTransactionManager aOutMgr = mock (IOutboundTransactionManager.class);
+
+    final IInboundTransaction aInTx = mock (IInboundTransaction.class);
+    when (aInTx.getID ()).thenReturn ("tx-in-1");
+    when (aInTx.getStatus ()).thenReturn (EInboundStatus.PERMANENTLY_FAILED);
+    when (aInTx.getReportingStatus ()).thenReturn (EReportingStatus.PENDING);
+    when (aInMgr.getBySbdhInstanceID ("in-1")).thenReturn (aInTx);
+    when (aInMgr.close ("tx-in-1", "resolved")).thenReturn (ESuccess.SUCCESS);
+    when (aInMgr.getBySbdhInstanceIDIncludingArchive ("in-1")).thenReturn (aInTx);
+
+    final IOutboundTransaction aOutTx = mock (IOutboundTransaction.class);
+    when (aOutTx.getID ()).thenReturn ("tx-out-1");
+    when (aOutTx.getTransactionType ()).thenReturn (ETransactionType.BUSINESS_DOCUMENT);
+    when (aOutTx.getStatus ()).thenReturn (EOutboundStatus.PERMANENTLY_FAILED);
+    when (aOutTx.getReportingStatus ()).thenReturn (EReportingStatus.PENDING);
+    when (aOutMgr.getBySbdhInstanceID ("out-1")).thenReturn (aOutTx);
+    when (aOutMgr.close ("tx-out-1", "resolved")).thenReturn (ESuccess.SUCCESS);
+    when (aOutMgr.getBySbdhInstanceIDIncludingArchive ("out-1")).thenReturn (aOutTx);
+
+    try (final MockedStatic <APJdbcMetaManager> aJdbc = mockStatic (APJdbcMetaManager.class))
+    {
+      aJdbc.when (APJdbcMetaManager::getInboundTransactionMgr).thenReturn (aInMgr);
+      aJdbc.when (APJdbcMetaManager::getOutboundTransactionMgr).thenReturn (aOutMgr);
+
+      assertEquals (HttpStatus.OK, aController.closeInbound ("in-1", "resolved").getStatusCode ());
+      assertEquals (HttpStatus.OK, aController.closeOutbound ("out-1", "resolved").getStatusCode ());
+    }
   }
 }
